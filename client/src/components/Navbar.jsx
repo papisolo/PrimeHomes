@@ -1,0 +1,88 @@
+import React from 'react';
+import { Bot, Compass, PackageCheck, LogIn, LogOut, Sparkles, User as UserIcon } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+
+export const Navbar = ({ activeTab, setActiveTab, onOpenAuth }) => {
+  const { user, isAuthenticated, logout } = useAuth();
+
+  return (
+    <nav className="navbar">
+      <div className="nav-inner">
+        {/* Brand */}
+        <div className="brand" onClick={() => setActiveTab('chat')}>
+          <div className="brand-icon-wrapper">
+            <Sparkles size={22} />
+          </div>
+          <div>
+            <div className="brand-title">Prime<span className="gradient-text">Homes</span></div>
+            <div className="brand-subtitle">AI Smart Concierge</div>
+          </div>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="nav-links">
+          <button
+            className={`nav-btn ${activeTab === 'chat' ? 'active' : ''}`}
+            onClick={() => setActiveTab('chat')}
+            id="nav-chat-btn"
+          >
+            <Bot size={18} />
+            <span>AI Concierge</span>
+          </button>
+
+          <button
+            className={`nav-btn ${activeTab === 'catalog' ? 'active' : ''}`}
+            onClick={() => setActiveTab('catalog')}
+            id="nav-catalog-btn"
+          >
+            <Compass size={18} />
+            <span>Browse Catalog</span>
+          </button>
+
+          {isAuthenticated && (
+            <button
+              className={`nav-btn ${activeTab === 'orders' ? 'active' : ''}`}
+              onClick={() => setActiveTab('orders')}
+              id="nav-orders-btn"
+            >
+              <PackageCheck size={18} />
+              <span>My Orders</span>
+            </button>
+          )}
+        </div>
+
+        {/* Actions / User Profile */}
+        <div className="nav-actions">
+          {isAuthenticated ? (
+            <>
+              <div className="user-badge">
+                <div className="user-avatar">
+                  {user?.fullName?.charAt(0) || user?.username?.charAt(0) || 'U'}
+                </div>
+                <span className="user-name">{user?.fullName || user?.username}</span>
+              </div>
+              <button
+                className="btn-secondary"
+                onClick={logout}
+                title="Log out"
+                id="logout-btn"
+              >
+                <LogOut size={16} />
+                <span>Logout</span>
+              </button>
+            </>
+          ) : (
+            <button
+              className="btn-primary"
+              onClick={onOpenAuth}
+              id="open-auth-btn"
+            >
+              <LogIn size={16} />
+              <span>Sign In / Register</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </nav>
+  );
+};
