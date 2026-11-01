@@ -1,9 +1,26 @@
-import React from 'react';
-import { Bot, Compass, PackageCheck, LogIn, LogOut, Sparkles, User as UserIcon } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Bot, Compass, PackageCheck, LogIn, LogOut, Sparkles, Sun, Moon, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export const Navbar = ({ activeTab, setActiveTab, onOpenAuth }) => {
   const { user, isAuthenticated, logout } = useAuth();
+  const [theme, setTheme] = useState('dark');
+
+  useEffect(() => {
+    try {
+      const current = document.documentElement.getAttribute('data-theme') || 'dark';
+      setTheme(current);
+    } catch (e) {}
+  }, []);
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    document.documentElement.setAttribute('data-theme', next);
+    try {
+      localStorage.setItem('primehomes-theme', next);
+    } catch (e) {}
+  };
 
   return (
     <nav className="navbar">
@@ -51,8 +68,18 @@ export const Navbar = ({ activeTab, setActiveTab, onOpenAuth }) => {
           )}
         </div>
 
-        {/* Actions / User Profile */}
+        {/* Actions / User Profile & Theme Toggle */}
         <div className="nav-actions">
+          <button
+            className="theme-toggle-btn"
+            onClick={toggleTheme}
+            title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} mode`}
+            aria-label="Toggle color theme"
+            id="theme-toggle-btn"
+          >
+            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+
           {isAuthenticated ? (
             <>
               <div className="user-badge">

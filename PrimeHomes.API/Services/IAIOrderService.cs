@@ -8,6 +8,8 @@ public interface IAIOrderService
         int? userId,
         string message,
         string? deliveryAddress = null,
+        string? pickupAddress = null,
         string? contactPhone = null,
         string? notes = null);
 }
+

@@ -39,7 +39,7 @@ export const Catalog = ({ onOrderViaAI }) => {
         <div className="catalog-title-row">
           <div>
             <h1>Curated <span className="gradient-text">Offerings</span></h1>
-            <p style={{ color: '#94a3b8' }}>Browse properties, intelligent technology, and design packages ready to order via AI.</p>
+            <p style={{ color: 'var(--text-muted)' }}>Browse properties, intelligent technology, and design packages ready to order via AI.</p>
           </div>
 
           <div className="search-input-wrapper">
@@ -71,12 +71,12 @@ export const Catalog = ({ onOrderViaAI }) => {
 
       {/* Grid */}
       {loading ? (
-        <div style={{ textAlign: 'center', padding: '60px 0', color: '#94a3b8' }}>
+        <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--text-muted)' }}>
           <Sparkles size={28} className="gradient-text" style={{ animation: 'spin 2s linear infinite', margin: '0 auto 12px auto', display: 'block' }} />
           <p>Loading curated catalog...</p>
         </div>
       ) : products.length === 0 ? (
-        <div className="glass-panel" style={{ textAlign: 'center', padding: '60px 20px', color: '#94a3b8' }}>
+        <div className="glass-panel" style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-muted)' }}>
           <Tag size={32} style={{ margin: '0 auto 12px auto', opacity: 0.5 }} />
           <h3>No matching items found</h3>
           <p style={{ marginTop: 6, fontSize: '0.9rem' }}>Remember you can ask the AI Concierge to order or source custom items directly!</p>
@@ -104,7 +104,7 @@ export const Catalog = ({ onOrderViaAI }) => {
 
                 <div className="product-footer">
                   <div>
-                    <span style={{ fontSize: '0.75rem', color: '#94a3b8', display: 'block' }}>Price</span>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block' }}>Price</span>
                     <span className="product-price">${item.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                   </div>
 

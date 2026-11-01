@@ -116,10 +116,10 @@ export const api = {
   },
 
   // AI Chat & Ordering
-  chat: async ({ message, deliveryAddress, contactPhone, notes }) => {
+  chat: async ({ message, deliveryAddress, pickupAddress, contactPhone, notes }) => {
     return request('/chat', {
       method: 'POST',
-      body: JSON.stringify({ message, deliveryAddress, contactPhone, notes }),
+      body: JSON.stringify({ message, deliveryAddress, pickupAddress, contactPhone, notes }),
     });
   },
 
@@ -140,12 +140,13 @@ export const api = {
     return request(`/orders/${id}`);
   },
 
-  createOrder: async ({ items, deliveryAddress, contactPhone, notes }) => {
+  createOrder: async ({ items, deliveryAddress, pickupAddress, contactPhone, notes }) => {
     return request('/orders', {
       method: 'POST',
-      body: JSON.stringify({ items, deliveryAddress, contactPhone, notes }),
+      body: JSON.stringify({ items, deliveryAddress, pickupAddress, contactPhone, notes }),
     });
   },
+
 
   cancelOrder: async (id) => {
     return request(`/orders/${id}/cancel`, { method: 'PUT' });

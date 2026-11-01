@@ -74,8 +74,11 @@ For rapid testing, you can use the built-in **"One-Click Demo Login"** button in
 - `POST /api/auth/login` — Sign in and receive a JWT token
 - `GET /api/auth/me` — Retrieve current authenticated user profile
 
-### AI Chat & Ordering
-- `POST /api/chat` — Conversational query to Ollama. Detects order intent, creates order records in PostgreSQL, and returns live confirmation cards.
+### AI Chat, Geolocation & Live Web Ordering
+- `POST /api/chat` — Conversational query to Ollama with intelligent agent features:
+  - **Address Geocoding**: Automatically parses delivery addresses (from payload or chat text) and geocodes them using OpenStreetMap Nominatim into formatted addresses, coordinates (latitude/longitude), and map links.
+  - **Live Internet Product Surfing**: Scrapes and searches the web for related products, prices, and online retailers (Amazon, Best Buy, Home Depot, Wayfair, etc.) and injects live market findings into the AI conversation.
+  - **Direct Ordering**: Detects purchase intent and automatically records confirmed orders in PostgreSQL.
 - `GET /api/chat/history` — Get conversation history for authenticated user
 - `DELETE /api/chat/history` — Clear conversation history
 

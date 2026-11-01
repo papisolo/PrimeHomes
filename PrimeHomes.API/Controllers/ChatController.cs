@@ -34,11 +34,13 @@ public class ChatController : ControllerBase
             userId,
             request.Message,
             request.DeliveryAddress,
+            request.PickupAddress,
             request.ContactPhone,
             request.Notes
         );
 
         return Ok(response);
+
     }
 
     [HttpGet("history")]

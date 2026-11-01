@@ -73,6 +73,14 @@ builder.Services.AddHttpClient<IOllamaService, OllamaService>(client =>
 });
 
 builder.Services.AddScoped<IJwtService, JwtService>();
+builder.Services.AddHttpClient<IGeolocationService, GeolocationService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
+builder.Services.AddHttpClient<IWebProductSearchService, WebProductSearchService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
 builder.Services.AddScoped<IAIOrderService, AIOrderService>();
 builder.Services.AddScoped<IAIService, AIService>();
 
@@ -86,8 +94,25 @@ using (var scope = app.Services.CreateScope())
     {
         await db.Database.EnsureCreatedAsync();
         
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(@"
+                ALTER TABLE ""Orders"" ADD COLUMN IF NOT EXISTS ""PickupAddress"" text;
+                ALTER TABLE ""Orders"" ADD COLUMN IF NOT EXISTS ""PickupLatitude"" double precision;
+                ALTER TABLE ""Orders"" ADD COLUMN IF NOT EXISTS ""PickupLongitude"" double precision;
+                ALTER TABLE ""Orders"" ADD COLUMN IF NOT EXISTS ""DeliveryLatitude"" double precision;
+                ALTER TABLE ""Orders"" ADD COLUMN IF NOT EXISTS ""DeliveryLongitude"" double precision;
+                ALTER TABLE ""Orders"" ADD COLUMN IF NOT EXISTS ""DistanceKm"" double precision;
+            ");
+        }
+        catch
+        {
+            // Column addition fallback
+        }
+        
         // Seed initial demo user if none exists
         if (!await db.Users.AnyAsync(u => u.Username == "demo"))
+
         {
             db.Users.Add(new PrimeHomes.API.Models.User
             {
