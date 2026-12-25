@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Bot, Compass, PackageCheck, LogIn, LogOut, Sparkles, Sun, Moon, User as UserIcon } from 'lucide-react';
+import { Bot, Compass, PackageCheck, LogIn, LogOut, Sparkles, Sun, Moon, User as UserIcon, Store, Bell } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-export const Navbar = ({ activeTab, setActiveTab, onOpenAuth }) => {
+export const Navbar = ({ activeTab, setActiveTab, onOpenAuth, onOpenVendorRegister, onOpenVendorNotifications, unreadNotificationCount = 0 }) => {
   const { user, isAuthenticated, logout } = useAuth();
   const [theme, setTheme] = useState('dark');
 
@@ -70,6 +70,35 @@ export const Navbar = ({ activeTab, setActiveTab, onOpenAuth }) => {
 
         {/* Actions / User Profile & Theme Toggle */}
         <div className="nav-actions">
+          {onOpenVendorNotifications && (
+            <button
+              className="btn-notification-nav"
+              onClick={onOpenVendorNotifications}
+              title="View Vendor Order Notifications & Dispatch Alerts"
+              id="nav-notifications-btn"
+            >
+              <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                <Bell size={16} />
+                {unreadNotificationCount > 0 && (
+                  <span className="nav-notification-badge">{unreadNotificationCount}</span>
+                )}
+              </div>
+              <span className="hide-mobile">Vendor Alerts</span>
+            </button>
+          )}
+
+          {onOpenVendorRegister && (
+            <button
+              className="btn-vendor-nav"
+              onClick={onOpenVendorRegister}
+              title="Register as a physical store / vendor on PrimeHomes"
+              id="nav-vendor-btn"
+            >
+              <Store size={15} color="var(--accent-emerald)" />
+              <span>Become a Vendor</span>
+            </button>
+          )}
+
           <button
             className="theme-toggle-btn"
             onClick={toggleTheme}

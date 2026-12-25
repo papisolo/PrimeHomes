@@ -1,0 +1,59 @@
+services:
+  # 1. ASP.NET Core .NET 10 Backend API (Docker Web Service)
+  - type: web
+    name: primehomes-api
+    runtime: docker
+    plan: free # Upgrade to starter for always-on production (no 15-min spin-down)
+    dockerfilePath: ./PrimeHomes.API/Dockerfile
+    dockerContext: ./PrimeHomes.API
+    healthCheckPath: /api/payment/config
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: primehomes-db
+          property: connectionString
+      - key: Jwt__Secret
+        generateValue: true
+      - key: AI__Provider
+        value: Gemini
+      - key: AI__Gemini__Model
+        value: gemini-3.5-flash-lite
+      - key: AI__Gemini__ApiKey
+        sync: false # Optional: enter Google AI Studio key in Render dashboard
+      - key: Paystack__SecretKey
+        sync: false # Enter Paystack secret key (sk_test_... or sk_live_...)
+      - key: Paystack__PublicKey
+        sync: false # Enter Paystack public key (pk_test_... or pk_live_...)
+      - key: Notifications__AdminEmail
+        sync: false # Optional: Admin email address for instant order alerts
+      - key: Notifications__ResendApiKey
+        sync: false # Optional: Resend API key for Admin order alert emails
+      - key: Notifications__TermiiApiKey
+        sync: false # Optional: Termii API key for Vendor SMS/WhatsApp alerts
+
+  # 2. React + Vite Web Client (Free Static Site)
+  - type: web
+    name: primehomes-web
+    runtime: static
+    rootDir: client
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_URL
+        fromService:
+          type: web
+          name: primehomes-api
+          envVarKey: RENDER_EXTERNAL_URL
+
+databases:
+  # Note: Render Free Postgres expires after 30 days; upgrade to starter+ for live data
+  - name: primehomes-db
+    databaseName: primehomes_db
+    user: primeuser
+    plan: free

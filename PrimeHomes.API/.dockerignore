@@ -1,0 +1,7 @@
+bin/
+obj/
+.local/
+Library/
+*.user
+*.suo
+.DS_Store

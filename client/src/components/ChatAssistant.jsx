@@ -2,13 +2,16 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   Send, Bot, User, Sparkles, CheckCircle2, Package, MapPin, Store,
   Trash2, ArrowRight, ShoppingCart, SlidersHorizontal, AlertCircle,
-  ExternalLink, Globe, Navigation, Compass
+  ExternalLink, Globe, Navigation, Compass, CreditCard, ShieldCheck, Phone,
+  Camera, X, Wrench, Armchair, Image as ImageIcon
 } from 'lucide-react';
 import { api } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { InteractiveProductMap } from './InteractiveProductMap';
+import { startPaystackPayment } from '../utils/paystackCheckout';
+import { PaystackCheckoutModal } from './PaystackCheckoutModal';
 
-export const ChatAssistant = ({ onNavigateToOrders, onOpenAuth, initialPrompt = '' }) => {
+export const ChatAssistant = ({ onNavigateToOrders, onOpenAuth, onOpenVendorRegister, initialPrompt = '' }) => {
   const { user, isAuthenticated } = useAuth();
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState(initialPrompt);
@@ -18,10 +21,43 @@ export const ChatAssistant = ({ onNavigateToOrders, onOpenAuth, initialPrompt = 
   const [showDeliveryOptions, setShowDeliveryOptions] = useState(false);
   const [hoveredProduct, setHoveredProduct] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [activePaystackModal, setActivePaystackModal] = useState(null);
+  const [selectedImage, setSelectedImage] = useState(null);
+  const [visualMode, setVisualMode] = useState('auto'); // 'auto' | 'interior_furniture' | 'gadget_repair'
+  const [aiProviderInfo, setAiProviderInfo] = useState({ provider: 'Gemini', model: 'gemini-3.5-flash-lite' });
+  const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    api.getAiProvider()
+      .then((info) => {
+        if (info?.provider) setAiProviderInfo(info);
+      })
+      .catch(() => {});
+  }, []);
 
   // Suggested prompt pills localized with store locations & ordering from address
   const quickPrompts = [
+    { 
+      label: "🍽️ Order Food Bowl (Rice 200, Beans 500, Beef 500)", 
+      text: "Order rice 200, beans 500, beef 500 from Mama Put" 
+    },
+    { 
+      label: "🛋️ Furniture & Interior Match", 
+      text: "Analyze room photo to match furniture aesthetic and Nordic lounge chairs" 
+    },
+    { 
+      label: "📱 Gadget Repair (Computer Village)", 
+      text: "Diagnose cracked phone screen and find replacement parts in Computer Village" 
+    },
+    { 
+      label: "🏪 Find Phone Vendors in Surulere", 
+      text: "Find phone vendors in Surulere" 
+    },
+    { 
+      label: "📱 Order Phone from Surulere", 
+      text: "I want to order phone from Surulere" 
+    },
     { 
       label: "🏪 Order from Slot Ikeja (25 Medical Rd)", 
       text: "Order Apex Smart Home Hub 4K from Slot Systems at 25 Medical Road, Ikeja to Plot 14 Admiralty Way, Lekki Phase 1" 
@@ -33,10 +69,6 @@ export const ChatAssistant = ({ onNavigateToOrders, onOpenAuth, initialPrompt = 
     { 
       label: "🌐 Find related robot vacuums with store map", 
       text: "Find related smart robot vacuum cleaners and show store options on map in Nigeria" 
-    },
-    { 
-      label: "🔍 Where to buy Dyson vacuum in Nigeria", 
-      text: "Where can I buy a Dyson V15 vacuum cleaner in Nigeria with store map locations?" 
     },
     { 
       label: "🏡 Book Skyline Penthouse", 
@@ -101,6 +133,81 @@ What can I assist you with today?`,
     scrollToBottom();
   }, [messages, loading]);
 
+  const handleImageFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      alert('Please upload an image file (JPG, PNG, WebP).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      setSelectedImage(event.target?.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSendVisualAnalysis = async () => {
+    if (!selectedImage || loading) return;
+    setLoading(true);
+
+    const defaultPrompt = visualMode === 'gadget_repair' 
+      ? 'Diagnose damaged tech device & find replacement parts in Computer Village / Surulere' 
+      : visualMode === 'interior_furniture' 
+        ? 'Analyze living room aesthetic and match vendor furniture pieces' 
+        : 'Analyze photo to match items and find vendors';
+
+    const promptText = input.trim() || defaultPrompt;
+
+    const userMsg = {
+      role: 'user',
+      content: promptText,
+      image: selectedImage,
+      createdAt: new Date().toISOString()
+    };
+
+    setMessages(prev => [...prev, userMsg]);
+    const imgToSend = selectedImage;
+    const modeToSend = visualMode;
+    setSelectedImage(null);
+    setInput('');
+
+    try {
+      const response = await api.analyzeVisualSearch({
+        imageBase64: imgToSend,
+        mode: modeToSend,
+        userPrompt: promptText,
+        deliveryAddress: deliveryAddress.trim() || undefined
+      });
+
+      const assistantMsg = {
+        role: 'assistant',
+        content: response.summaryMessage,
+        visualSearchResult: response,
+        matchedVendors: response.matchedVendors,
+        suggestedProducts: response.suggestedProducts,
+        actionType: 'visual_analysis',
+        createdAt: new Date().toISOString()
+      };
+
+      setMessages(prev => [...prev, assistantMsg]);
+    } catch (err) {
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: `⚠️ Error during visual analysis: ${err.message}`,
+          actionType: 'error',
+          createdAt: new Date().toISOString()
+        }
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSendMessage = async (textToSend = input) => {
     const messageContent = (typeof textToSend === 'string' ? textToSend : input).trim();
     if (!messageContent || loading) return;
@@ -128,10 +235,12 @@ What can I assist you with today?`,
         role: 'assistant',
         content: response.message,
         placedOrder: response.placedOrder,
+        pendingOrderConfirmation: response.pendingOrderConfirmation,
         suggestedProducts: response.suggestedProducts,
         location: response.location,
         pickupLocation: response.pickupLocation,
         webProducts: response.webProducts,
+        matchedVendors: response.matchedVendors,
         actionType: response.actionType,
         createdAt: new Date().toISOString()
       };
@@ -158,6 +267,60 @@ What can I assist you with today?`,
     handleSendMessage(`Order ${item.title} from ${item.source} at ${targetStore}${dest}`);
   };
 
+  const handleConfirmExactOrder = async (pending) => {
+    if (!pending || loading) return;
+    setLoading(true);
+    setMessages(prev => [
+      ...prev,
+      {
+        role: 'user',
+        content: `✓ Lock exact specs & confirm order: ${pending.itemName}${pending.storeName ? ` from ${pending.storeName}` : ''}`,
+        createdAt: new Date().toISOString()
+      }
+    ]);
+
+    try {
+      const response = await api.chat({
+        message: pending.confirmPrompt || `Order ${pending.itemName}`,
+        deliveryAddress: pending.deliveryAddress || deliveryAddress.trim() || undefined,
+        pickupAddress: pending.pickupAddress || pickupAddress.trim() || undefined,
+        notes: notes.trim() || undefined,
+        confirmOrder: true,
+        selectedVendorId: pending.vendorId || null,
+        confirmedSpecifications: pending.lockedSpecifications || null
+      });
+
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: response.message,
+          placedOrder: response.placedOrder,
+          pendingOrderConfirmation: response.pendingOrderConfirmation,
+          suggestedProducts: response.suggestedProducts,
+          location: response.location,
+          pickupLocation: response.pickupLocation,
+          webProducts: response.webProducts,
+          matchedVendors: response.matchedVendors,
+          actionType: response.actionType,
+          createdAt: new Date().toISOString()
+        }
+      ]);
+    } catch (err) {
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: `⚠️ Error confirming exact order: ${err.message}`,
+          actionType: 'error',
+          createdAt: new Date().toISOString()
+        }
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleClearHistory = async () => {
     if (isAuthenticated) {
       try {
@@ -174,6 +337,49 @@ What can I assist you with today?`,
         createdAt: new Date().toISOString()
       }
     ]);
+  };
+
+  const handlePayWithPaystack = (order) => {
+    startPaystackPayment({
+      order,
+      user,
+      setModalState: setActivePaystackModal,
+      onSuccess: (verifyRes) => {
+        setActivePaystackModal(null);
+        // Mark local order paid in messages state
+        setMessages(prev => prev.map(m => {
+          if (m.placedOrder && m.placedOrder.id === order.id) {
+            return {
+              ...m,
+              placedOrder: {
+                ...m.placedOrder,
+                paymentStatus: 'Paid',
+                status: 'Processing',
+                paymentReference: verifyRes.reference,
+              }
+            };
+          }
+          return m;
+        }));
+
+        // Append assistant confirmation
+        setMessages(prev => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: `🎉 **Payment Verified with Paystack!** ₦${order.totalAmount?.toLocaleString()} was successfully paid for **Order #${order.orderNumber}**.\n\nYour order is now in **Processing** and queued for immediate dispatch.`,
+            actionType: 'payment_confirmed',
+            createdAt: new Date().toISOString()
+          }
+        ]);
+      },
+      onError: (err) => {
+        alert(`Paystack payment failed: ${err.message}`);
+      },
+      onClose: () => {
+        setActivePaystackModal(null);
+      }
+    });
   };
 
   return (
@@ -214,7 +420,7 @@ What can I assist you with today?`,
         <div className="banner-aside">
           <div className="status-indicator">
             <span className="status-dot"></span>
-            <span>qwen2.5 Online</span>
+            <span>{aiProviderInfo.model} Online</span>
           </div>
         </div>
       </div>
@@ -235,7 +441,7 @@ What can I assist you with today?`,
             <div>
               <div style={{ fontWeight: 700, fontSize: '1rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span>PrimeHomes AI Concierge</span>
-                <span className="ai-badge">OLLAMA</span>
+                <span className="ai-badge">{(aiProviderInfo.provider || 'GEMINI').toUpperCase()}</span>
               </div>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                 Item search &bull; Store map locations &bull; Address procurement
@@ -276,7 +482,143 @@ What can I assist you with today?`,
               </div>
 
               <div className="message-bubble">
+                {msg.image && (
+                  <div style={{ marginBottom: 10, borderRadius: 10, overflow: 'hidden', maxWidth: 300, border: '1px solid var(--border-subtle)' }}>
+                    <img src={msg.image} alt="Visual query" style={{ width: '100%', height: 'auto', display: 'block' }} />
+                  </div>
+                )}
                 <div style={{ whiteSpace: 'pre-line' }}>{msg.content}</div>
+
+                {/* Visual Search Result Card */}
+                {msg.visualSearchResult && (
+                  <div className="visual-analysis-card glass-panel" style={{ marginTop: 14, borderRadius: 12, padding: 16, border: '1px solid rgba(16, 185, 129, 0.35)', background: 'rgba(16, 185, 129, 0.05)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ 
+                          fontSize: '0.75rem', 
+                          fontWeight: 700, 
+                          padding: '4px 10px', 
+                          borderRadius: 9999, 
+                          background: msg.visualSearchResult.category?.includes('Furniture') ? 'rgba(56, 189, 248, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                          color: msg.visualSearchResult.category?.includes('Furniture') ? '#38bdf8' : '#f59e0b',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4
+                        }}>
+                          {msg.visualSearchResult.category?.includes('Furniture') ? <Armchair size={13} /> : <Wrench size={13} />}
+                          <span>{msg.visualSearchResult.category}</span>
+                        </span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--accent-emerald)', fontWeight: 600 }}>
+                          ✓ {(msg.visualSearchResult.confidenceScore * 100).toFixed(0)}% Confidence Match
+                        </span>
+                      </div>
+                      {msg.visualSearchResult.estimatedPrice && (
+                        <span style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--accent-gold)' }}>
+                          Est: ₦{Number(msg.visualSearchResult.estimatedPrice).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+
+                    <h4 style={{ margin: '0 0 6px 0', fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-main)' }}>
+                      {msg.visualSearchResult.detectedItemOrStyle}
+                    </h4>
+
+                    <p style={{ margin: '0 0 12px 0', fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                      {msg.visualSearchResult.diagnosisOrAesthetic}
+                    </p>
+
+                    {/* Key attributes breakdown */}
+                    {msg.visualSearchResult.analysisDetails && (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8, marginBottom: 14, background: 'rgba(255,255,255,0.03)', padding: 10, borderRadius: 8 }}>
+                        {Object.entries(msg.visualSearchResult.analysisDetails).map(([key, val]) => (
+                          <div key={key} style={{ fontSize: '0.78rem' }}>
+                            <span style={{ color: 'var(--text-dim)', display: 'block', fontSize: '0.72rem' }}>{key}</span>
+                            <span style={{ color: 'var(--text-main)', fontWeight: 500 }}>{val}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* One-click Action Prompt */}
+                    {msg.visualSearchResult.suggestedOrderPrompt && (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => handleSendMessage(msg.visualSearchResult.suggestedOrderPrompt)}
+                        style={{ width: '100%', justifyContent: 'center', padding: '10px 16px', fontSize: '0.88rem', fontWeight: 600, gap: 8 }}
+                      >
+                        <ShoppingCart size={16} />
+                        <span>{msg.visualSearchResult.category?.includes('Furniture') ? 'Order Matching Furniture Pieces' : 'Order Replacement Screen / Parts Now'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Spec-Lock Confirmation Card (Stops Ambiguity Before Ordering) */}
+                {msg.pendingOrderConfirmation && (
+                  <div className="glass-panel" style={{ marginTop: 14, padding: 16, borderRadius: 12, border: '1px solid rgba(16, 185, 129, 0.45)', background: 'rgba(16, 185, 129, 0.06)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, color: 'var(--accent-emerald)', fontSize: '0.92rem' }}>
+                        <ShieldCheck size={17} />
+                        <span>Zero-Surprise Spec Lock</span>
+                      </div>
+                      {msg.pendingOrderConfirmation.exactMatchRate != null && (
+                        <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 9px', borderRadius: 9999, background: 'rgba(16, 185, 129, 0.16)', color: 'var(--accent-emerald)' }}>
+                          ✓ {Number(msg.pendingOrderConfirmation.exactMatchRate).toFixed(1)}% Exact-Match Vendor
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 12 }}>
+                      {msg.pendingOrderConfirmation.referenceImageUrl && (
+                        <img
+                          src={msg.pendingOrderConfirmation.referenceImageUrl}
+                          alt={msg.pendingOrderConfirmation.itemName}
+                          style={{ width: 64, height: 64, borderRadius: 10, objectFit: 'cover', border: '1px solid var(--border-subtle)' }}
+                        />
+                      )}
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '1rem', color: 'var(--text-main)' }}>
+                          {msg.pendingOrderConfirmation.itemName} (×{msg.pendingOrderConfirmation.quantity})
+                        </div>
+                        {msg.pendingOrderConfirmation.storeName && (
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                            Store: <strong>{msg.pendingOrderConfirmation.storeName}</strong> — {msg.pendingOrderConfirmation.pickupAddress}
+                          </div>
+                        )}
+                        <div style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--accent-gold)', marginTop: 4 }}>
+                          ₦{Number(msg.pendingOrderConfirmation.totalAmount).toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+
+                    {msg.pendingOrderConfirmation.lockedSpecifications && Object.keys(msg.pendingOrderConfirmation.lockedSpecifications).length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                        {Object.entries(msg.pendingOrderConfirmation.lockedSpecifications).map(([k, v]) => (
+                          <span key={k} style={{ fontSize: '0.74rem', padding: '4px 9px', borderRadius: 8, background: 'rgba(255,255,255,0.06)', border: '1px solid var(--border-subtle)', color: 'var(--text-main)' }}>
+                            <strong style={{ color: 'var(--text-muted)' }}>{k}:</strong> {v}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {msg.pendingOrderConfirmation.missingClarifications && msg.pendingOrderConfirmation.missingClarifications.length > 0 && (
+                      <div style={{ fontSize: '0.78rem', color: '#fbbf24', marginBottom: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(245, 158, 11, 0.1)' }}>
+                        <strong>Optional details to double-check:</strong> {msg.pendingOrderConfirmation.missingClarifications.join(' • ')}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => handleConfirmExactOrder(msg.pendingOrderConfirmation)}
+                      style={{ width: '100%', justifyContent: 'center', padding: '10px 16px', fontWeight: 700 }}
+                    >
+                      <CheckCircle2 size={16} />
+                      <span>Lock Exact Specs & Place Protected Order</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* If AI Placed an Order: Live Order Card Preview */}
                 {msg.placedOrder && (
@@ -286,21 +628,44 @@ What can I assist you with today?`,
                         <CheckCircle2 size={18} color="var(--accent-emerald)" />
                         <span className="order-number">Order #{msg.placedOrder.orderNumber}</span>
                       </div>
-                      <span className="order-badge">{msg.placedOrder.status}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {msg.placedOrder.paymentStatus === 'Paid' ? (
+                          <span className="status-chip paid" style={{ fontSize: '0.72rem', padding: '2px 8px' }}>
+                            <ShieldCheck size={11} /> Paid via Paystack
+                          </span>
+                        ) : (
+                          <span className="status-chip unpaid" style={{ fontSize: '0.72rem', padding: '2px 8px' }}>
+                            Pending Payment
+                          </span>
+                        )}
+                        <span className="order-badge">{msg.placedOrder.status}</span>
+                      </div>
                     </div>
 
                     <div style={{ margin: '10px 0' }}>
                       {msg.placedOrder.items?.map((item, i) => (
                         <div key={i} className="order-item-line">
                           <span>{item.itemName} × {item.quantity}</span>
-                          <span style={{ fontWeight: 600 }}>${item.totalPrice.toFixed(2)}</span>
+                          <span style={{ fontWeight: 600 }}>₦{item.totalPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                         </div>
                       ))}
                     </div>
 
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 8, padding: '6px 10px', borderRadius: 8, background: 'rgba(16, 185, 129, 0.08)', fontSize: '0.76rem' }}>
+                      <span style={{ color: 'var(--accent-emerald)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <ShieldCheck size={13} />
+                        AI Protection: {msg.placedOrder.verificationStatus || 'PendingProof'}
+                      </span>
+                      {msg.placedOrder.deliveryPin && (
+                        <span style={{ color: 'var(--text-main)', fontWeight: 700 }}>
+                          Delivery PIN: {msg.placedOrder.deliveryPin}
+                        </span>
+                      )}
+                    </div>
+
                     <div className="order-total-line">
                       <span>Total Placed:</span>
-                      <span style={{ color: 'var(--accent-emerald)' }}>${msg.placedOrder.totalAmount.toFixed(2)}</span>
+                      <span style={{ color: 'var(--accent-emerald)', fontWeight: 700 }}>₦{msg.placedOrder.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     </div>
 
                     {/* Dual Location Grid (Ordered From & Delivered To) */}
@@ -333,14 +698,27 @@ What can I assist you with today?`,
                       </div>
                     )}
 
-                    <button
-                      className="btn-primary"
-                      onClick={onNavigateToOrders}
-                      style={{ marginTop: 12, width: '100%', justifyContent: 'center', fontSize: '0.85rem', padding: '8px 14px' }}
-                    >
-                      <Package size={15} />
-                      <span>View in My Orders</span>
-                    </button>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+                      {msg.placedOrder.paymentStatus !== 'Paid' && (
+                        <button
+                          className="btn-paystack"
+                          onClick={() => handlePayWithPaystack(msg.placedOrder)}
+                          style={{ flex: 1, minWidth: 160, justifyContent: 'center', fontSize: '0.85rem', padding: '8px 14px' }}
+                        >
+                          <CreditCard size={15} />
+                          <span>Pay with Paystack (₦{msg.placedOrder.totalAmount?.toLocaleString()})</span>
+                        </button>
+                      )}
+
+                      <button
+                        className="btn-primary"
+                        onClick={onNavigateToOrders}
+                        style={{ flex: msg.placedOrder.paymentStatus !== 'Paid' ? 'none' : 1, minWidth: 140, justifyContent: 'center', fontSize: '0.85rem', padding: '8px 14px' }}
+                      >
+                        <Package size={15} />
+                        <span>View Orders</span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -434,6 +812,79 @@ What can I assist you with today?`,
                   </div>
                 )}
 
+                {/* Matched Lagos Registered Vendors */}
+                {msg.matchedVendors && msg.matchedVendors.length > 0 && (
+                  <div className="matched-vendors-box">
+                    <div className="matched-vendors-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Store size={16} color="var(--accent-emerald)" />
+                        <span>Registered Lagos Vendors & Live Inventory</span>
+                      </div>
+                      <span className="matched-vendors-count">
+                        {msg.matchedVendors.length} Verified Store{msg.matchedVendors.length > 1 ? 's' : ''}
+                      </span>
+                    </div>
+
+                    <div className="matched-vendors-grid">
+                      {msg.matchedVendors.map((vendor, vIdx) => (
+                        <div key={vIdx} className="matched-vendor-card">
+                          <div className="vendor-card-header">
+                            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                              {vendor.imageUrl && (
+                                <img
+                                  src={vendor.imageUrl}
+                                  alt={vendor.productName}
+                                  style={{ width: 42, height: 42, borderRadius: 8, objectFit: 'cover', border: '1px solid var(--border-subtle)' }}
+                                />
+                              )}
+                              <div>
+                                <div className="vendor-card-store">{vendor.storeName}</div>
+                                <div className="vendor-card-owner">Vendor: {vendor.vendorName}</div>
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                              <span className="vendor-type-tag">{vendor.productType || 'Product'}</span>
+                              <span style={{ fontSize: '0.7rem', color: 'var(--accent-emerald)', fontWeight: 700 }}>
+                                ✓ {(vendor.exactMatchRate ?? 100).toFixed(0)}% Exact Match
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="vendor-card-product">
+                            <div className="vendor-product-title">{vendor.productName}</div>
+                            <div className="vendor-product-desc">{vendor.productDescription}</div>
+                          </div>
+
+                          <div className="vendor-card-details">
+                            <div className="vendor-detail-row">
+                              <MapPin size={13} color="var(--accent-emerald)" />
+                              <span>{vendor.address}</span>
+                            </div>
+                          </div>
+
+                          <div className="vendor-card-footer">
+                            <div className="vendor-price">
+                              {vendor.price != null ? `₦${Number(vendor.price).toLocaleString(undefined, { minimumFractionDigits: 2 })}` : 'Inquire Store'}
+                            </div>
+                            <button
+                              type="button"
+                              className="btn-order-vendor"
+                              onClick={() => {
+                                const dest = deliveryAddress ? ` to ${deliveryAddress}` : '';
+                                handleSendMessage(`I want to order ${vendor.productName} from ${vendor.storeName}, ${vendor.address}${dest}`);
+                              }}
+                              title={`Order ${vendor.productName} directly from ${vendor.storeName}`}
+                            >
+                              <ShoppingCart size={13} />
+                              <span>Order from Vendor</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* If Auth is required to order */}
                 {msg.actionType === 'auth_required' && !isAuthenticated && (
                   <div style={{ marginTop: 12, padding: 12, background: 'rgba(197, 155, 78, 0.08)', borderRadius: 8, border: '1px solid var(--border-accent)' }}>
@@ -504,6 +955,18 @@ What can I assist you with today?`,
 
         {/* Quick prompt suggestions */}
         <div className="quick-prompts">
+          {onOpenVendorRegister && (
+            <button
+              type="button"
+              className="quick-pill vendor-pill"
+              onClick={onOpenVendorRegister}
+              title="Register your store & products on PrimeHomes"
+            >
+              <Store size={13} style={{ marginRight: 4 }} />
+              <span>+ Become a Vendor</span>
+            </button>
+          )}
+
           {quickPrompts.map((qp, idx) => (
             <button
               key={idx}
@@ -517,7 +980,14 @@ What can I assist you with today?`,
 
         {/* Input Bar */}
         <div className="chat-input-container">
-          <form className="chat-form" onSubmit={(e) => { e.preventDefault(); handleSendMessage(); }}>
+          <form className="chat-form" onSubmit={(e) => { 
+            e.preventDefault(); 
+            if (selectedImage) {
+              handleSendVisualAnalysis();
+            } else {
+              handleSendMessage(); 
+            }
+          }}>
             {/* Delivery address & Store address expandable bar */}
             {showDeliveryOptions && (
               <div className="delivery-options-bar" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, padding: '10px 14px' }}>
@@ -553,6 +1023,66 @@ What can I assist you with today?`,
               </div>
             )}
 
+            {/* Selected Image Preview & Mode Selector */}
+            {selectedImage && (
+              <div className="image-preview-banner glass-panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10, margin: '8px 12px', border: '1px solid rgba(16, 185, 129, 0.4)', background: 'rgba(16, 185, 129, 0.08)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <img src={selectedImage} alt="Uploaded thumbnail" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--border-subtle)' }} />
+                  <div>
+                    <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Sparkles size={14} color="var(--accent-emerald)" />
+                      <span>Visual AI Match Ready — Choose Mode:</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`quick-pill ${visualMode === 'interior_furniture' ? 'active' : ''}`}
+                        onClick={() => setVisualMode('interior_furniture')}
+                        style={{ fontSize: '0.72rem', padding: '2px 8px', background: visualMode === 'interior_furniture' ? 'var(--accent-primary)' : undefined, color: visualMode === 'interior_furniture' ? '#fff' : undefined }}
+                      >
+                        🛋️ Living Room / Furniture Match
+                      </button>
+                      <button
+                        type="button"
+                        className={`quick-pill ${visualMode === 'gadget_repair' ? 'active' : ''}`}
+                        onClick={() => setVisualMode('gadget_repair')}
+                        style={{ fontSize: '0.72rem', padding: '2px 8px', background: visualMode === 'gadget_repair' ? 'var(--accent-primary)' : undefined, color: visualMode === 'gadget_repair' ? '#fff' : undefined }}
+                      >
+                        📱 Gadget Repair (Computer Village)
+                      </button>
+                      <button
+                        type="button"
+                        className={`quick-pill ${visualMode === 'auto' ? 'active' : ''}`}
+                        onClick={() => setVisualMode('auto')}
+                        style={{ fontSize: '0.72rem', padding: '2px 8px', background: visualMode === 'auto' ? 'var(--accent-primary)' : undefined, color: visualMode === 'auto' ? '#fff' : undefined }}
+                      >
+                        ⚡ Auto
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleSendVisualAnalysis}
+                    disabled={loading}
+                    style={{ padding: '6px 14px', fontSize: '0.8rem', fontWeight: 600 }}
+                  >
+                    <span>Analyze Photo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedImage(null)}
+                    style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 4 }}
+                    title="Remove photo"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="chat-input-row">
               <button
                 type="button"
@@ -562,13 +1092,42 @@ What can I assist you with today?`,
                 title="Specify custom delivery address or order-from address"
               >
                 <SlidersHorizontal size={14} />
-                <span>{showDeliveryOptions ? 'Hide Addresses' : 'Set Addresses'}</span>
+                <span className="hide-mobile">{showDeliveryOptions ? 'Hide Addresses' : 'Addresses'}</span>
               </button>
+
+              {/* Photo Upload Button */}
+              <button
+                type="button"
+                className={`btn-secondary ${selectedImage ? 'active' : ''}`}
+                onClick={() => fileInputRef.current?.click()}
+                style={{ 
+                  padding: '10px 14px', 
+                  borderRadius: '9999px', 
+                  fontSize: '0.8rem', 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  gap: 6,
+                  borderColor: selectedImage ? 'var(--accent-emerald)' : undefined,
+                  background: selectedImage ? 'rgba(16, 185, 129, 0.15)' : undefined
+                }}
+                title="Take/upload photo for Furniture Match or Gadget Repair AI"
+                id="chat-photo-btn"
+              >
+                <Camera size={15} color={selectedImage ? 'var(--accent-emerald)' : 'var(--text-main)'} />
+                <span className="hide-mobile">{selectedImage ? 'Photo Ready' : 'Photo AI'}</span>
+              </button>
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={handleImageFileChange}
+              />
 
               <input
                 type="text"
                 className="chat-input"
-                placeholder={isAuthenticated ? "Ask for any item, or say 'Order [item] from [address]'..." : "Ask for any item, or describe an order..."}
+                placeholder={selectedImage ? "Add optional prompt or instructions..." : (isAuthenticated ? "Ask for any item, or say 'Order [item] from [address]'..." : "Ask for any item, or describe an order...")}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 disabled={loading}
@@ -578,7 +1137,7 @@ What can I assist you with today?`,
               <button
                 type="submit"
                 className="chat-send-btn"
-                disabled={!input.trim() || loading}
+                disabled={(!input.trim() && !selectedImage) || loading}
                 id="chat-send-btn"
                 aria-label="Send message to AI"
               >
@@ -588,6 +1147,44 @@ What can I assist you with today?`,
           </form>
         </div>
       </div>
+
+      {/* Paystack Checkout Modal */}
+      {activePaystackModal && (
+        <PaystackCheckoutModal
+          paymentData={activePaystackModal.paymentData}
+          order={activePaystackModal.order}
+          user={activePaystackModal.user}
+          onSuccess={(verifyRes) => {
+            const currentModal = activePaystackModal;
+            setActivePaystackModal(null);
+            setMessages(prev => prev.map(m => {
+              if (m.placedOrder && m.placedOrder.id === currentModal.order.id) {
+                return {
+                  ...m,
+                  placedOrder: {
+                    ...m.placedOrder,
+                    paymentStatus: 'Paid',
+                    status: 'Processing',
+                    paymentReference: verifyRes.reference,
+                  }
+                };
+              }
+              return m;
+            }));
+
+            setMessages(prev => [
+              ...prev,
+              {
+                role: 'assistant',
+                content: `🎉 **Payment Verified with Paystack!** ₦${currentModal.order.totalAmount?.toLocaleString()} was successfully paid for **Order #${currentModal.order.orderNumber}**.\n\nYour order is now in **Processing** and queued for immediate dispatch.`,
+                actionType: 'payment_confirmed',
+                createdAt: new Date().toISOString()
+              }
+            ]);
+          }}
+          onClose={() => setActivePaystackModal(null)}
+        />
+      )}
     </div>
   );
 };

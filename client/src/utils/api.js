@@ -1,4 +1,16 @@
-const API_BASE = '/api';
+const getApiBase = () => {
+  const envUrl = import.meta.env.VITE_API_URL;
+  if (envUrl && envUrl.trim()) {
+    const clean = envUrl.trim().replace(/\/+$/, '');
+    return clean.endsWith('/api') ? clean : `${clean}/api`;
+  }
+  if (typeof window !== 'undefined' && window.location.port === '5173') {
+    return `http://${window.location.hostname}:5022/api`;
+  }
+  return '/api';
+};
+
+const API_BASE = getApiBase();
 
 export const getStoredToken = () => localStorage.getItem('primehomes_token');
 export const setStoredToken = (token) => {
@@ -116,10 +128,28 @@ export const api = {
   },
 
   // AI Chat & Ordering
-  chat: async ({ message, deliveryAddress, pickupAddress, contactPhone, notes }) => {
+  chat: async ({
+    message,
+    deliveryAddress,
+    pickupAddress,
+    contactPhone,
+    notes,
+    confirmOrder = false,
+    selectedVendorId = null,
+    confirmedSpecifications = null,
+  }) => {
     return request('/chat', {
       method: 'POST',
-      body: JSON.stringify({ message, deliveryAddress, pickupAddress, contactPhone, notes }),
+      body: JSON.stringify({
+        message,
+        deliveryAddress,
+        pickupAddress,
+        contactPhone,
+        notes,
+        confirmOrder,
+        selectedVendorId,
+        confirmedSpecifications,
+      }),
     });
   },
 
@@ -129,6 +159,10 @@ export const api = {
 
   clearChatHistory: async () => {
     return request('/chat/history', { method: 'DELETE' });
+  },
+
+  getAiProvider: async () => {
+    return request('/chat/provider');
   },
 
   // Orders
@@ -150,5 +184,92 @@ export const api = {
 
   cancelOrder: async (id) => {
     return request(`/orders/${id}/cancel`, { method: 'PUT' });
+  },
+
+  // Zero-Surprise AI Order Verification & Escrow
+  verifyOrderDispatch: async (orderId, { photoBase64, observedLabelOrNotes = '' }) => {
+    return request(`/orders/${orderId}/verify-dispatch`, {
+      method: 'POST',
+      body: JSON.stringify({ photoBase64, observedLabelOrNotes }),
+    });
+  },
+
+  approveOrderMismatch: async (orderId, { approveSubstitution, customerNote = '' }) => {
+    return request(`/orders/${orderId}/approve-mismatch`, {
+      method: 'POST',
+      body: JSON.stringify({ approveSubstitution, customerNote }),
+    });
+  },
+
+  confirmOrderDelivery: async (orderId, pin) => {
+    return request(`/orders/${orderId}/confirm-delivery`, {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    });
+  },
+
+  disputeOrder: async (orderId, { photoBase64, reason }) => {
+    return request(`/orders/${orderId}/dispute`, {
+      method: 'POST',
+      body: JSON.stringify({ photoBase64, reason }),
+    });
+  },
+
+  // Paystack Payments
+  getPaymentConfig: async () => {
+    return request('/payment/config');
+  },
+
+  initializePayment: async (orderId, payload = {}) => {
+    return request(`/payment/initialize/${orderId}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  verifyPayment: async (reference) => {
+    return request(`/payment/verify/${encodeURIComponent(reference)}`);
+  },
+
+  // Vendors & Inventory
+  registerVendor: async (vendorData) => {
+    return request('/vendors/register', {
+      method: 'POST',
+      body: JSON.stringify(vendorData),
+    });
+  },
+
+  getVendors: async (query = '', type = '') => {
+    const params = new URLSearchParams();
+    if (query) params.append('query', query);
+    if (type) params.append('type', type);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request(`/vendors${qs}`);
+  },
+
+  getVendorTypes: async () => {
+    return request('/vendors/types');
+  },
+
+  // Visual AI Multimodal Analysis
+  analyzeVisualSearch: async ({ imageBase64, mode = 'auto', userPrompt = '', deliveryAddress = '', latitude = null, longitude = null }) => {
+    return request('/visual/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ imageBase64, mode, userPrompt, deliveryAddress, latitude, longitude }),
+    });
+  },
+
+  // Vendor Notifications
+  getVendorNotifications: async (vendorId = null) => {
+    if (vendorId) {
+      return request(`/vendors/${vendorId}/notifications`);
+    }
+    return request('/vendors/notifications');
+  },
+
+  markVendorNotificationRead: async (notificationId) => {
+    return request(`/vendors/notifications/${notificationId}/read`, {
+      method: 'PUT',
+    });
   },
 };

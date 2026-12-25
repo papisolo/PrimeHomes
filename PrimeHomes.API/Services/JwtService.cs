@@ -1,6 +1,6 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using PrimeHomes.API.Models;
 
@@ -22,25 +22,29 @@ public class JwtService : IJwtService
         var audience = _configuration["Jwt:Audience"] ?? "PrimeHomesClient";
         var expiryMinutes = int.TryParse(_configuration["Jwt:ExpiryMinutes"], out var minutes) ? minutes : 1440; // 24 hours
 
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret));
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret))
+        {
+            KeyId = "primehomes-key"
+        };
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
-        var claims = new[]
+        var descriptor = new SecurityTokenDescriptor
         {
-            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new Claim(ClaimTypes.Name, user.Username),
-            new Claim(ClaimTypes.Email, user.Email),
-            new Claim("FullName", user.FullName),
-            new Claim(ClaimTypes.Role, user.Role)
+            Issuer = issuer,
+            Audience = audience,
+            Expires = DateTime.UtcNow.AddMinutes(expiryMinutes),
+            SigningCredentials = credentials,
+            Subject = new ClaimsIdentity(new[]
+            {
+                new Claim("sub", user.Id.ToString()),
+                new Claim("name", user.Username),
+                new Claim("email", user.Email),
+                new Claim("FullName", user.FullName),
+                new Claim("role", user.Role)
+            })
         };
 
-        var token = new JwtSecurityToken(
-            issuer: issuer,
-            audience: audience,
-            claims: claims,
-            expires: DateTime.UtcNow.AddMinutes(expiryMinutes),
-            signingCredentials: credentials);
-
-        return new JwtSecurityTokenHandler().WriteToken(token);
+        var handler = new JsonWebTokenHandler();
+        return handler.CreateToken(descriptor);
     }
 }

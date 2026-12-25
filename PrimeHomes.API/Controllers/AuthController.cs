@@ -36,7 +36,7 @@ public class AuthController : ControllerBase
         var normalizedUsername = request.Username.Trim();
 
         var existingUser = await _dbContext.Users.AnyAsync(u =>
-            u.NormalizedEmail() == normalizedEmail ||
+            u.Email.ToLower() == normalizedEmail ||
             u.Username.ToLower() == normalizedUsername.ToLower());
 
         if (existingUser)

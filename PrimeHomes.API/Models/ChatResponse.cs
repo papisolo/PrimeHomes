@@ -8,6 +8,8 @@ public class ChatResponse
     public LocationDetails? Location { get; set; } // Delivery destination location
     public LocationDetails? PickupLocation { get; set; } // Store / merchant source location ordered from
     public List<WebProductResult>? WebProducts { get; set; }
+    public List<Vendor>? MatchedVendors { get; set; } // Platform registered vendors matching item/order query
+    public OrderConfirmationPreview? PendingOrderConfirmation { get; set; } // Spec-lock preview before order is created
     public double? DistanceKm { get; set; }
-    public string? ActionType { get; set; } // "order_placed", "order_from_address", "recommendations", "location_fetched", "web_products_found", "general"
+    public string? ActionType { get; set; } // "order_placed", "order_confirmation_required", "order_from_address", "vendor_products_found", "recommendations", "location_fetched", "web_products_found", "general"
 }

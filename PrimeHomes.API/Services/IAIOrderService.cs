@@ -10,6 +10,8 @@ public interface IAIOrderService
         string? deliveryAddress = null,
         string? pickupAddress = null,
         string? contactPhone = null,
-        string? notes = null);
+        string? notes = null,
+        bool confirmOrder = false,
+        int? selectedVendorId = null,
+        Dictionary<string, string>? confirmedSpecifications = null);
 }
-

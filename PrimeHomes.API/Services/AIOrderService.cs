@@ -9,23 +9,29 @@ namespace PrimeHomes.API.Services;
 
 public class AIOrderService : IAIOrderService
 {
-    private readonly IOllamaService _ollamaService;
+    private readonly ILlmService _llmService;
     private readonly AppDbContext _dbContext;
     private readonly IGeolocationService _geolocationService;
     private readonly IWebProductSearchService _webProductSearchService;
+    private readonly IOrderVerificationService _verificationService;
+    private readonly IOrderAlertService _orderAlertService;
     private readonly ILogger<AIOrderService> _logger;
 
     public AIOrderService(
-        IOllamaService ollamaService,
+        ILlmService llmService,
         AppDbContext dbContext,
         IGeolocationService geolocationService,
         IWebProductSearchService webProductSearchService,
+        IOrderVerificationService verificationService,
+        IOrderAlertService orderAlertService,
         ILogger<AIOrderService> logger)
     {
-        _ollamaService = ollamaService;
+        _llmService = llmService;
         _dbContext = dbContext;
         _geolocationService = geolocationService;
         _webProductSearchService = webProductSearchService;
+        _verificationService = verificationService;
+        _orderAlertService = orderAlertService;
         _logger = logger;
     }
 
@@ -35,16 +41,20 @@ public class AIOrderService : IAIOrderService
         string? deliveryAddress = null,
         string? pickupAddress = null,
         string? contactPhone = null,
-        string? notes = null)
+        string? notes = null,
+        bool confirmOrder = false,
+        int? selectedVendorId = null,
+        Dictionary<string, string>? confirmedSpecifications = null)
     {
         var products = await _dbContext.Products.AsNoTracking().ToListAsync();
 
-        // 1. Detect Pickup / Merchant Address (where user wants to order FROM)
+        // 1. Detect Pickup / Merchant Address / Vendor Name (where user wants to order FROM)
         LocationDetails? pickupLocation = null;
         if (string.IsNullOrWhiteSpace(pickupAddress))
         {
             pickupAddress = ExtractPickupAddressFromMessage(message);
         }
+        var rawPickupQuery = pickupAddress;
 
         if (!string.IsNullOrWhiteSpace(pickupAddress))
         {
@@ -95,6 +105,51 @@ public class AIOrderService : IAIOrderService
                 productSearchQuery, 4, userLat, userLon, userCity);
         }
 
+        // 3b. Search Registered Platform Vendors for matching items, store names, or types
+        var allVendors = await _dbContext.Vendors.AsNoTracking().Where(v => v.IsActive).ToListAsync();
+        var matchedVendors = SearchVendors(message, productSearchQuery, rawPickupQuery ?? pickupAddress, allVendors);
+
+        // If a vendor matches and pickup is not explicitly geocoded or matches vendor store name, link vendor store address & coordinates
+        if (matchedVendors.Count > 0)
+        {
+            var topVendor = matchedVendors.First();
+            var pickupMatchCandidate = rawPickupQuery ?? pickupAddress;
+            bool pickupNeedsResolution = string.IsNullOrWhiteSpace(pickupMatchCandidate) ||
+                (pickupLocation == null || !pickupLocation.IsFound) ||
+                (!string.IsNullOrWhiteSpace(pickupMatchCandidate) && (
+                    pickupMatchCandidate.Contains(topVendor.StoreName, StringComparison.OrdinalIgnoreCase) || 
+                    topVendor.StoreName.Contains(pickupMatchCandidate, StringComparison.OrdinalIgnoreCase) ||
+                    pickupMatchCandidate.Contains(topVendor.VendorName, StringComparison.OrdinalIgnoreCase) ||
+                    topVendor.VendorName.Contains(pickupMatchCandidate, StringComparison.OrdinalIgnoreCase)
+                ));
+
+            if (pickupNeedsResolution && topVendor.Latitude.HasValue && topVendor.Longitude.HasValue)
+            {
+                pickupAddress = $"{topVendor.StoreName}, {topVendor.Address}";
+                pickupLocation = new LocationDetails
+                {
+                    Query = pickupAddress,
+                    FormattedAddress = topVendor.Address,
+                    Latitude = topVendor.Latitude.Value,
+                    Longitude = topVendor.Longitude.Value,
+                    IsFound = true,
+                    Type = "pickup"
+                };
+            }
+            else if (pickupNeedsResolution)
+            {
+                pickupAddress = $"{topVendor.StoreName}, {topVendor.Address}";
+            }
+        }
+
+        // Recalculate route distance if vendor pickup or delivery location was updated
+        if (routeDistanceKm == null && pickupLocation != null && pickupLocation.IsFound && deliveryLocation != null && deliveryLocation.IsFound)
+        {
+            routeDistanceKm = WebProductSearchService.CalculateDistanceKm(
+                pickupLocation.Latitude, pickupLocation.Longitude,
+                deliveryLocation.Latitude, deliveryLocation.Longitude);
+        }
+
         // 4. Gather recent conversation context if user is authenticated
         var historySummary = new StringBuilder();
         if (userId.HasValue)
@@ -112,7 +167,7 @@ public class AIOrderService : IAIOrderService
             }
         }
 
-        // 5. Build System & Context Prompt for Ollama
+        // 5. Build System & Context Prompt for LLM
         var catalogContext = new StringBuilder();
         catalogContext.AppendLine("Available PrimeHomes Catalog:");
         foreach (var p in products.Take(10))
@@ -153,6 +208,19 @@ public class AIOrderService : IAIOrderService
             }
         }
 
+        if (matchedVendors.Count > 0)
+        {
+            liveContext.AppendLine($"\nREGISTERED PLATFORM VENDORS (VERIFIED PHYSICAL STORES IN LAGOS):");
+            foreach (var v in matchedVendors)
+            {
+                var priceStr = v.Price.HasValue ? $"NGN {v.Price.Value:N2}" : "Contact Store";
+                liveContext.AppendLine($"- Store: \"{v.StoreName}\" (Vendor Owner: {v.VendorName})");
+                liveContext.AppendLine($"  Product Available: \"{v.ProductName}\" ({priceStr}) | Type: {v.ProductType}");
+                liveContext.AppendLine($"  Store Address: {v.Address}");
+                liveContext.AppendLine($"  Description: {v.ProductDescription}");
+            }
+        }
+
         var systemPrompt = $@"You are the PrimeHomes AI Smart Concierge.
 You assist customers with recommendations, custom orders, ordering from specific merchant addresses, live internet product options with map locations, and direct procurement.
 
@@ -168,8 +236,9 @@ IMPORTANT RULES:
 3. If the user provides an item to search:
    - Describe the options and similar items found.
    - Highlight that their physical store locations are plotted on the interactive map with price tags and distances.
-4. If the user wants to buy, order, book, reserve, or purchase ANY item:
-   - Confirm enthusiastically in your conversational reply.
+4. If the user wants to buy, order, book, reserve, or purchase ANY item (including multi-item food orders):
+   - Food & Multi-Item Price Rule: Recognize food keywords (e.g., rice, yam, beans, spaghetti, beef, chicken, liver, egg, fish, turkey, plantain, amala, eba, pounded yam, egusi, stew, moin moin, suya, shawarma, bread, water, drinks) and any attached prices (e.g., 'Order rice 200, beans 500, beef 500 from Mama Put').
+   - Keep EVERY item in its own entry inside the `items` array with its exact attached price, and sum all item prices accurately to show the itemized breakdown and total cost in your reply (e.g., 200 + 500 + 500 = NGN 1,200.00).
    - At the VERY END of your response, output a single JSON block wrapped in ```order:
    ```order
    {{
@@ -187,17 +256,18 @@ IMPORTANT RULES:
 User Message: {message}
 Assistant Response:";
 
-        // 6. Query Ollama
-        var aiOutput = await _ollamaService.GenerateAsync(systemPrompt);
+        // 6. Query configured AI Provider (Gemini default / OpenAICompatible / Ollama)
+        var aiOutput = await _llmService.GenerateAsync(systemPrompt);
 
-        // Fallback if Ollama is empty or unreachable
+        // Fallback if AI key is unconfigured or endpoint unreachable
         if (string.IsNullOrWhiteSpace(aiOutput))
         {
-            aiOutput = GenerateFallbackResponse(message, products, deliveryAddress, pickupAddress, deliveryLocation, pickupLocation, webProducts, routeDistanceKm);
+            aiOutput = GenerateFallbackResponse(message, products, allVendors, matchedVendors, deliveryAddress, pickupAddress, deliveryLocation, pickupLocation, webProducts, routeDistanceKm);
         }
 
         // 7. Check for Order creation in the response
         Order? createdOrder = null;
+        OrderConfirmationPreview? pendingConfirmation = null;
         string cleanResponse = aiOutput;
         string actionType = "general";
 
@@ -221,12 +291,29 @@ Assistant Response:";
 
             cleanResponse = Regex.Replace(aiOutput, @"```order[\s\S]*?```", "").Trim();
         }
-        else if (IsOrderingIntent(message))
+
+        // Authoritative Food & Multi-Item Priced Parser (guarantees accurate prices & sum even if small LLM miscounts)
+        var pricedFoodPayload = TryParsePricedFoodOrder(message, deliveryAddress, pickupAddress, notes);
+        if (pricedFoodPayload != null && pricedFoodPayload.Items.Count > 0)
         {
-            parsedAction = DetectOrderFromMessage(message, products, deliveryAddress, pickupAddress, notes);
+            if (parsedAction == null)
+            {
+                parsedAction = pricedFoodPayload;
+            }
+            else
+            {
+                parsedAction.Items = pricedFoodPayload.Items;
+                parsedAction.IsPricedFoodOrder = true;
+                if (string.IsNullOrWhiteSpace(parsedAction.PickupAddress)) parsedAction.PickupAddress = pricedFoodPayload.PickupAddress;
+                if (string.IsNullOrWhiteSpace(parsedAction.DeliveryAddress)) parsedAction.DeliveryAddress = pricedFoodPayload.DeliveryAddress;
+            }
+        }
+        else if (parsedAction == null && (IsOrderingIntent(message) || confirmOrder))
+        {
+            parsedAction = DetectOrderFromMessage(message, products, allVendors, deliveryAddress, pickupAddress, notes, selectedVendorId);
         }
 
-        // 8. If order detected, save to PostgreSQL
+        // 8. Spec-Lock Check: Prevent ambiguous orders from shipping the wrong variant!
         if (parsedAction != null && parsedAction.Items != null && parsedAction.Items.Count > 0)
         {
             var finalPickup = !string.IsNullOrWhiteSpace(parsedAction.PickupAddress) 
@@ -237,7 +324,90 @@ Assistant Response:";
                 ? parsedAction.DeliveryAddress
                 : deliveryAddress;
 
-            if (userId.HasValue)
+            var firstRequested = parsedAction.Items.First();
+            var selectedVendor = selectedVendorId.HasValue
+                ? allVendors.FirstOrDefault(v => v.Id == selectedVendorId.Value)
+                : ResolveVendorForItem(firstRequested.Name, finalPickup, allVendors, matchedVendors);
+
+            var matchedCatalog = parsedAction.IsPricedFoodOrder
+                ? null
+                : products.FirstOrDefault(p =>
+                    string.Equals(p.Name, firstRequested.Name, StringComparison.OrdinalIgnoreCase) ||
+                    p.Name.Contains(firstRequested.Name, StringComparison.OrdinalIgnoreCase));
+
+            var canonicalName = parsedAction.IsPricedFoodOrder
+                ? string.Join(", ", parsedAction.Items.Select(i => i.Name))
+                : (selectedVendor?.ProductName ?? matchedCatalog?.Name ?? firstRequested.Name);
+
+            var extractedSpecs = parsedAction.IsPricedFoodOrder
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Category"] = "Food & Dining",
+                    ["Items"] = $"{parsedAction.Items.Count} customized portion(s)"
+                }
+                : _verificationService.ExtractSpecifications(
+                    canonicalName,
+                    selectedVendor?.ProductDescription ?? matchedCatalog?.Description ?? message,
+                    selectedVendor?.ProductType ?? matchedCatalog?.Category);
+
+            // Merge specs mentioned in user's prompt or explicitly confirmed
+            var userMentionedSpecs = _verificationService.ExtractSpecifications(message, notes);
+            foreach (var kv in userMentionedSpecs)
+            {
+                extractedSpecs[kv.Key] = kv.Value;
+            }
+            if (confirmedSpecifications != null)
+            {
+                foreach (var kv in confirmedSpecifications)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Value))
+                    {
+                        extractedSpecs[kv.Key] = kv.Value.Trim();
+                    }
+                }
+            }
+
+            var missingClarifications = parsedAction.IsPricedFoodOrder
+                ? new List<string>()
+                : _verificationService.IdentifyMissingClarifications(
+                    canonicalName,
+                    selectedVendor?.ProductType ?? matchedCatalog?.Category,
+                    extractedSpecs);
+
+            // Check if user only requested a generic category (e.g., "order phone from Surulere") without exact model or explicit confirmation.
+            // Priced food orders (e.g., "rice 200, beans 500, beef 500") already specify exact items & prices, so do not block them.
+            bool isGenericRequest = !confirmOrder && !parsedAction.IsPricedFoodOrder && (
+                (selectedVendor != null && !message.Contains(selectedVendor.ProductName, StringComparison.OrdinalIgnoreCase)) ||
+                (matchedCatalog == null && selectedVendor == null && missingClarifications.Count > 0)
+            );
+
+            if (isGenericRequest)
+            {
+                var unitPrice = matchedCatalog?.Price ?? selectedVendor?.Price ?? (firstRequested.Price > 0 ? firstRequested.Price : 185.00m);
+                var qty = firstRequested.Quantity > 0 ? firstRequested.Quantity : 1;
+                pendingConfirmation = new OrderConfirmationPreview
+                {
+                    ItemName = canonicalName,
+                    Quantity = qty,
+                    UnitPrice = unitPrice,
+                    TotalAmount = unitPrice * qty,
+                    VendorId = selectedVendor?.Id,
+                    StoreName = selectedVendor?.StoreName,
+                    PickupAddress = selectedVendor?.Address ?? finalPickup,
+                    DeliveryAddress = finalDelivery ?? "Default customer address",
+                    ExactMatchRate = selectedVendor?.ExactMatchRate ?? 100.0,
+                    ReferenceImageUrl = selectedVendor?.ImageUrl ?? matchedCatalog?.ImageUrl,
+                    LockedSpecifications = extractedSpecs,
+                    MissingClarifications = missingClarifications,
+                    ConfirmPrompt = $"Confirm exact order: {canonicalName}" + (selectedVendor != null ? $" from {selectedVendor.StoreName}" : "")
+                };
+
+                actionType = "order_confirmation_required";
+                cleanResponse = $"🛡️ **Zero-Surprise Spec Check**: Before placing this order, please review and lock the exact specifications for **{canonicalName}**" +
+                    (selectedVendor != null ? $" at **{selectedVendor.StoreName}** ({selectedVendor.ExactMatchRate:F0}% Exact-Match Score)" : "") +
+                    " so you receive the exact item you expect.";
+            }
+            else if (userId.HasValue)
             {
                 createdOrder = await CreateDatabaseOrderAsync(
                     userId.Value, 
@@ -247,6 +417,9 @@ Assistant Response:";
                     contactPhone, 
                     notes, 
                     products, 
+                    allVendors,
+                    selectedVendor,
+                    extractedSpecs,
                     deliveryLocation, 
                     pickupLocation, 
                     routeDistanceKm);
@@ -255,13 +428,31 @@ Assistant Response:";
                 
                 var routeNote = routeDistanceKm.HasValue ? $" (Transit distance: {routeDistanceKm.Value:F1} km)" : "";
                 var fromNote = !string.IsNullOrWhiteSpace(createdOrder.PickupAddress) ? $" from **{createdOrder.PickupAddress}**" : "";
-                cleanResponse += $"\n\n✨ **Order #{createdOrder.OrderNumber}** has been successfully recorded in your account{fromNote}! Total: ${createdOrder.TotalAmount:N2}{routeNote}.";
+                if (parsedAction.IsPricedFoodOrder)
+                {
+                    var breakdown = string.Join("\n", createdOrder.Items.Select(i => $"• **{i.ItemName}** (×{i.Quantity}): ₦{i.TotalPrice:N2}"));
+                    cleanResponse = $"🍽️ **Food Order Breakdown{fromNote}:**\n{breakdown}\n\n✨ **Order #{createdOrder.OrderNumber}** placed! **Total Cost: ₦{createdOrder.TotalAmount:N2}**{routeNote}.";
+                }
+                else
+                {
+                    cleanResponse += $"\n\n✨ **Order #{createdOrder.OrderNumber}** has been recorded with **Locked Specs & AI Proof-of-Pack Protection**{fromNote}! Total: ₦{createdOrder.TotalAmount:N2}{routeNote}.";
+                }
             }
             else
             {
                 actionType = "auth_required";
+                if (parsedAction.IsPricedFoodOrder)
+                {
+                    var sum = parsedAction.Items.Sum(i => (i.Price > 0 ? i.Price : 0m) * (i.Quantity > 0 ? i.Quantity : 1));
+                    var breakdown = string.Join("\n", parsedAction.Items.Select(i => $"• **{i.Name}** (×{(i.Quantity > 0 ? i.Quantity : 1)}): ₦{(i.Price * (i.Quantity > 0 ? i.Quantity : 1)):N2}"));
+                    cleanResponse = $"🍽️ **Parsed Food Order Breakdown{(string.IsNullOrWhiteSpace(finalPickup) ? "" : $" from {finalPickup}")}:**\n{breakdown}\n\n💰 **Total Cost: ₦{sum:N2}**";
+                }
                 cleanResponse += "\n\n💡 Please log in or create an account to finalize and confirm your order!";
             }
+        }
+        else if (matchedVendors.Count > 0)
+        {
+            actionType = "vendor_products_found";
         }
         else if (pickupLocation != null && pickupLocation.IsFound && (deliveryLocation == null || !deliveryLocation.IsFound))
         {
@@ -308,38 +499,55 @@ Assistant Response:";
             Location = deliveryLocation,
             PickupLocation = pickupLocation,
             WebProducts = webProducts,
+            MatchedVendors = matchedVendors.Count > 0 ? matchedVendors : null,
+            PendingOrderConfirmation = pendingConfirmation,
             DistanceKm = routeDistanceKm ?? createdOrder?.DistanceKm,
             ActionType = actionType
         };
     }
 
+    private static readonly string[] FoodKeywords =
+    {
+        "rice", "jollof", "fried rice", "white rice", "ofada", "coconut rice", "basmati",
+        "yam", "pounded yam", "amala", "eba", "garri", "fufu", "semo", "semovita", "wheat", "tuwo",
+        "beans", "ewa", "moin moin", "moi moi", "akara",
+        "spaghetti", "pasta", "macaroni", "noodles", "indomie",
+        "bread", "plantain", "dodo", "potato", "chips", "fries", "asaro", "porridge", "salad", "coleslaw",
+        "egusi", "efo", "ewedu", "gbegiri", "ogbono", "okra", "okro", "banga", "oha", "afang", "nsala", "stew", "sauce", "soup", "pepper soup", "ayamase",
+        "beef", "chicken", "turkey", "goat meat", "goat", "asun", "suya", "ram", "pork", "meat",
+        "liver", "kidney", "shaki", "ponmo", "kpomo", "cowleg", "gizzard",
+        "fish", "catfish", "croaker", "titus", "mackerel", "tilapia", "stockfish", "panla", "snail", "prawn", "shrimp",
+        "egg", "eggs", "omelette", "shawarma", "burger", "pizza", "meat pie", "chicken pie", "sausage", "puff puff", "cake",
+        "water", "zobo", "juice", "coke", "fanta", "sprite", "malt", "malta", "smoothie", "yoghurt", "drink", "food", "meal", "plate", "pack"
+    };
+
     private static string? ExtractPickupAddressFromMessage(string message)
     {
         var trimmed = message.Trim();
 
-        // 1. Matches "order from [Address]", "buy from [Address]", "order ... from [Address]"
-        var orderFromMatch = Regex.Match(
-            trimmed, 
-            @"\b(?:order(?:\s+[a-zA-Z0-9\s]+)?\s+from|buy(?:\s+[a-zA-Z0-9\s]+)?\s+from|purchase(?:\s+[a-zA-Z0-9\s]+)?\s+from|pickup\s+from|get(?:\s+[a-zA-Z0-9\s]+)?\s+from|order from this address:?|from address:?|from:)\s+([A-Za-z0-9#\/\-\.,\s]+?)(?=\s+(?:to deliver|to send|to address|to|and deliver|and send|please|phone|notes|$))", 
+        // 1. Matches "from [Vendor/Address] to [Delivery]"
+        var fromToMatch = Regex.Match(
+            trimmed,
+            @"\bfrom\s+(?:this\s+address:?\s*|vendor:?\s*|store:?\s*)?([A-Za-z0-9#\/\-\.,'\s]+?)\s+(?:to deliver|deliver to|to send|send to|to address|to)\s+([A-Za-z0-9#\/\-\.,'\s]+)",
             RegexOptions.IgnoreCase);
-        if (orderFromMatch.Success)
+        if (fromToMatch.Success)
         {
-            var candidate = orderFromMatch.Groups[1].Value.Trim().TrimEnd('.', '!', '?', ',');
-            if (candidate.Length > 3)
+            var candidate = fromToMatch.Groups[1].Value.Trim().TrimEnd('.', '!', '?', ',');
+            if (candidate.Length > 2)
             {
                 return candidate;
             }
         }
 
-        // 2. Matches "from [Address] to [Address]"
-        var fromToMatch = Regex.Match(
-            trimmed, 
-            @"\bfrom\s+([A-Za-z0-9#\/\-\.,\s]+?)\s+(?:to|deliver to|send to)\s+([A-Za-z0-9#\/\-\.,\s]+)", 
+        // 2. Matches "... from [Vendor/Address]" (supports commas, prices, slashes before "from")
+        var trailingFromMatch = Regex.Match(
+            trimmed,
+            @"\b(?:order|buy|purchase|get|pickup|pick\s*up)?[\s\S]*?\bfrom\s+(?:this\s+address:?\s*|vendor:?\s*|store:?\s*)?([A-Za-z0-9#\/\-\.,'\s]+?)(?=\s+(?:and deliver|and send|please|phone:|notes?:|$))",
             RegexOptions.IgnoreCase);
-        if (fromToMatch.Success)
+        if (trailingFromMatch.Success)
         {
-            var candidate = fromToMatch.Groups[1].Value.Trim().TrimEnd('.', '!', '?', ',');
-            if (candidate.Length > 3)
+            var candidate = trailingFromMatch.Groups[1].Value.Trim().TrimEnd('.', '!', '?', ',');
+            if (candidate.Length > 2)
             {
                 return candidate;
             }
@@ -484,23 +692,251 @@ Assistant Response:";
 
     private static bool IsOrderingIntent(string message)
     {
-        var lower = message.ToLowerInvariant();
+        var lower = message.ToLowerInvariant().Trim();
         return lower.Contains("order") ||
                lower.Contains("buy") ||
                lower.Contains("purchase") ||
                lower.Contains("book now") ||
                lower.Contains("reserve") ||
                lower.Contains("i want to get") ||
-               lower.Contains("i'd like to order");
+               lower.Contains("i'd like to order") ||
+               Regex.IsMatch(lower, @"^(?:please\s+)?(?:get|send)(?:\s+me)?\b") ||
+               TryParsePricedFoodOrder(message, null, null, null) != null;
+    }
+
+    private static bool ContainsFoodKeyword(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        foreach (var kw in FoodKeywords)
+        {
+            if (Regex.IsMatch(text, $@"\b{Regex.Escape(kw)}\b", RegexOptions.IgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static OrderActionPayload? TryParsePricedFoodOrder(
+        string message,
+        string? deliveryAddress,
+        string? pickupAddress,
+        string? notes)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return null;
+
+        var working = message.Trim();
+
+        // Remove phone/notes suffixes if appended
+        working = Regex.Replace(working, @"\b(?:phone|contact|notes?)\s*:.*$", "", RegexOptions.IgnoreCase).Trim();
+
+        // Capture & remove trailing "deliver/send/ship to ..." and "from ..."
+        var extractedPickup = ExtractPickupAddressFromMessage(working);
+        var extractedDelivery = ExtractDeliveryAddressFromMessage(working, extractedPickup);
+
+        // Strip "from <vendor/address> [to <delivery>]" from the items clause
+        working = Regex.Replace(
+            working,
+            @"\s+\bfrom\s+[\s\S]+$",
+            "",
+            RegexOptions.IgnoreCase).Trim();
+
+        working = Regex.Replace(
+            working,
+            @"\s+\b(?:deliver to|ship to|send to|delivering to|destination:?|to address:?)\s+[\s\S]+$",
+            "",
+            RegexOptions.IgnoreCase).Trim();
+
+        // Strip any leading emojis/symbols, then strip leading command verbs ("Order", "I want to buy", "Purchase", "Get", etc.)
+        working = Regex.Replace(working, @"^[^\p{L}\p{N}]+", "").Trim();
+        working = Regex.Replace(
+            working,
+            @"^(?:please\s+)?(?:i\s+would\s+like\s+to|i'?d\s+like\s+to|i\s+want\s+to|can\s+i|could\s+i|help\s+me)?\s*(?:order|buy|purchase|get|send)(?:\s+me)?\b[:\s]*",
+            "",
+            RegexOptions.IgnoreCase).Trim();
+
+        if (string.IsNullOrWhiteSpace(working)) return null;
+
+        // Split into comma/semicolon/plus/&/and-separated segments
+        var rawSegments = Regex.Split(working, @"\s*(?:,|;|\+|&|\band\b)\s*", RegexOptions.IgnoreCase)
+            .Select(s => s.Trim())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+
+        var parsedItems = new List<OrderItemPayload>();
+        int foodMatchedCount = 0;
+
+        foreach (var segment in rawSegments)
+        {
+            // Match "<qty>x <item> <price>" OR "<item> [for/@/-/=] <currency?><price> [each?]"
+            var segMatch = Regex.Match(
+                segment,
+                @"^(?:(?<qty>\d+)\s*[x×]\s*)?(?<name>[A-Za-z][A-Za-z0-9\/\-\s']*?)(?:\s+(?:for|at|@|-|:|=))?\s*(?:₦|NGN|N|\$)?\s*(?<price>\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)\s*(?:naira|ngn)?(?<each>\s+each)?$",
+                RegexOptions.IgnoreCase);
+
+            if (!segMatch.Success) continue;
+
+            var rawName = segMatch.Groups["name"].Value.Trim();
+            var priceStr = segMatch.Groups["price"].Value.Replace(",", "");
+            if (!decimal.TryParse(priceStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var price) || price <= 0)
+            {
+                continue;
+            }
+
+            int qty = 1;
+            if (segMatch.Groups["qty"].Success && int.TryParse(segMatch.Groups["qty"].Value, out var q) && q > 0)
+            {
+                qty = q;
+            }
+
+            if (ContainsFoodKeyword(rawName))
+            {
+                foodMatchedCount++;
+            }
+
+            // Clean up display name (preserve slash items nicely e.g., "Rice / Yam")
+            var formattedName = string.Join(" / ", rawName
+                .Split('/', StringSplitOptions.RemoveEmptyEntries)
+                .Select(part => System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(part.Trim().ToLowerInvariant())));
+
+            parsedItems.Add(new OrderItemPayload
+            {
+                Name = formattedName,
+                Quantity = qty,
+                Price = price,
+                HasExplicitPrice = true
+            });
+        }
+
+        // Trigger when at least one food item has an attached price, OR multiple items have attached prices
+        if (parsedItems.Count == 0 || (foodMatchedCount == 0 && parsedItems.Count < 2))
+        {
+            return null;
+        }
+
+        return new OrderActionPayload
+        {
+            Items = parsedItems,
+            IsPricedFoodOrder = true,
+            PickupAddress = !string.IsNullOrWhiteSpace(pickupAddress) ? pickupAddress : extractedPickup,
+            DeliveryAddress = !string.IsNullOrWhiteSpace(deliveryAddress) ? deliveryAddress : (extractedDelivery ?? "Standard Delivery Address"),
+            Notes = notes ?? $"Itemized food order ({parsedItems.Count} item(s))"
+        };
+    }
+
+    private static List<Vendor> SearchVendors(string message, string? searchQuery, string? pickupAddress, List<Vendor> vendors)
+    {
+        var lowerMsg = message.ToLowerInvariant();
+        var lowerQuery = searchQuery?.ToLowerInvariant() ?? "";
+        var lowerPickup = pickupAddress?.ToLowerInvariant() ?? "";
+
+        var matches = new List<Vendor>();
+
+        foreach (var v in vendors)
+        {
+            var vStore = v.StoreName.ToLowerInvariant();
+            var vName = v.VendorName.ToLowerInvariant();
+            var vProd = v.ProductName.ToLowerInvariant();
+            var vType = v.ProductType.ToLowerInvariant();
+            var vDesc = v.ProductDescription.ToLowerInvariant();
+            var vAddr = v.Address.ToLowerInvariant();
+
+            bool isMatch = false;
+
+            // Direct search query or product name match
+            if (!string.IsNullOrWhiteSpace(lowerQuery) && (vProd.Contains(lowerQuery) || lowerQuery.Contains(vProd) || vType.Contains(lowerQuery)))
+            {
+                isMatch = true;
+            }
+            // Message contains store name, product name, or product type
+            else if (lowerMsg.Contains(vStore) || lowerMsg.Contains(vProd) || (!string.IsNullOrWhiteSpace(vType) && lowerMsg.Contains(vType)))
+            {
+                isMatch = true;
+            }
+            // Message contains vendor store name, owner name, or address keywords (e.g. Mama Put, surulere, ikeja, lekki)
+            else if (!string.IsNullOrWhiteSpace(lowerPickup) && (
+                vStore.Contains(lowerPickup) || lowerPickup.Contains(vStore) ||
+                vName.Contains(lowerPickup) || lowerPickup.Contains(vName) ||
+                vAddr.Contains(lowerPickup) || lowerPickup.Contains(vAddr)))
+            {
+                isMatch = true;
+            }
+            else
+            {
+                // Keyword match for common queries + food keywords
+                var keywords = new[] { "phone", "iphone", "samsung", "gadget", "hub", "lock", "door lock", "furniture", "recliner", "camera", "chair", "food", "restaurant", "kitchen", "bukka" }
+                    .Concat(FoodKeywords);
+                foreach (var kw in keywords)
+                {
+                    if (lowerMsg.Contains(kw) && (vProd.Contains(kw) || vType.Contains(kw) || vDesc.Contains(kw) || vStore.Contains(kw)))
+                    {
+                        isMatch = true;
+                        break;
+                    }
+                }
+            }
+
+            if (isMatch)
+            {
+                matches.Add(v);
+            }
+        }
+
+        return matches
+            .DistinctBy(v => v.Id)
+            .OrderByDescending(v => v.ExactMatchRate)
+            .ThenByDescending(v => v.Rating ?? 4.8)
+            .ToList();
+    }
+
+    private static Vendor? ResolveVendorForItem(
+        string itemName,
+        string? pickupAddress,
+        List<Vendor> allVendors,
+        List<Vendor> matchedVendors)
+    {
+        var candidatePool = matchedVendors.Count > 0 ? matchedVendors : allVendors;
+        return candidatePool.FirstOrDefault(v =>
+            string.Equals(v.ProductName, itemName, StringComparison.OrdinalIgnoreCase) ||
+            v.ProductName.Contains(itemName, StringComparison.OrdinalIgnoreCase) ||
+            itemName.Contains(v.ProductName, StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrWhiteSpace(pickupAddress) &&
+             (v.Address.Contains(pickupAddress, StringComparison.OrdinalIgnoreCase) ||
+              pickupAddress.Contains(v.StoreName, StringComparison.OrdinalIgnoreCase))));
     }
 
     private OrderActionPayload DetectOrderFromMessage(
         string message, 
         List<Product> products, 
+        List<Vendor> vendors,
         string? deliveryAddress, 
         string? pickupAddress, 
-        string? notes)
+        string? notes,
+        int? selectedVendorId = null)
     {
+        if (selectedVendorId.HasValue)
+        {
+            var forcedVendor = vendors.FirstOrDefault(v => v.Id == selectedVendorId.Value);
+            if (forcedVendor != null)
+            {
+                return new OrderActionPayload
+                {
+                    Items = new List<OrderItemPayload>
+                    {
+                        new()
+                        {
+                            Name = forcedVendor.ProductName,
+                            Quantity = 1,
+                            Price = forcedVendor.Price ?? 185.00m
+                        }
+                    },
+                    DeliveryAddress = deliveryAddress ?? "PrimeHomes Default Address",
+                    PickupAddress = !string.IsNullOrWhiteSpace(pickupAddress) ? pickupAddress : forcedVendor.Address,
+                    Notes = notes ?? $"Procured directly from vendor {forcedVendor.StoreName} ({forcedVendor.Address})"
+                };
+            }
+        }
+
         var lower = message.ToLowerInvariant();
         var matched = products.FirstOrDefault(p => lower.Contains(p.Name.ToLowerInvariant()));
 
@@ -515,6 +951,31 @@ Assistant Response:";
                 DeliveryAddress = deliveryAddress ?? "PrimeHomes Default Address",
                 PickupAddress = pickupAddress,
                 Notes = notes ?? "AI requested catalog order"
+            };
+        }
+
+        // Match against registered vendor inventory
+        var matchedVendor = vendors.FirstOrDefault(v =>
+            lower.Contains(v.ProductName.ToLowerInvariant()) ||
+            lower.Contains(v.StoreName.ToLowerInvariant()) ||
+            (!string.IsNullOrWhiteSpace(v.ProductType) && lower.Contains(v.ProductType.ToLowerInvariant())));
+
+        if (matchedVendor != null)
+        {
+            return new OrderActionPayload
+            {
+                Items = new List<OrderItemPayload>
+                {
+                    new() 
+                    { 
+                        Name = matchedVendor.ProductName, 
+                        Quantity = 1, 
+                        Price = matchedVendor.Price ?? 185.00m 
+                    }
+                },
+                DeliveryAddress = deliveryAddress ?? "PrimeHomes Default Address",
+                PickupAddress = !string.IsNullOrWhiteSpace(pickupAddress) ? pickupAddress : matchedVendor.Address,
+                Notes = notes ?? $"Procured directly from vendor {matchedVendor.StoreName} ({matchedVendor.Address})"
             };
         }
 
@@ -562,6 +1023,9 @@ Assistant Response:";
         string? phone,
         string? notes,
         List<Product> products,
+        List<Vendor> allVendors,
+        Vendor? preResolvedVendor,
+        Dictionary<string, string>? lockedSpecs,
         LocationDetails? deliveryLocation,
         LocationDetails? pickupLocation,
         double? distanceKm)
@@ -570,34 +1034,70 @@ Assistant Response:";
         decimal total = 0;
 
         var orderItems = new List<OrderItem>();
+        string? resolvedPickup = pickupLocation != null && pickupLocation.IsFound
+            ? pickupLocation.FormattedAddress
+            : (!string.IsNullOrWhiteSpace(payload.PickupAddress) ? payload.PickupAddress : pickupAddress);
+
         foreach (var item in payload.Items)
         {
-            var catalogItem = products.FirstOrDefault(p =>
-                string.Equals(p.Name, item.Name, StringComparison.OrdinalIgnoreCase) ||
-                p.Name.Contains(item.Name, StringComparison.OrdinalIgnoreCase));
+            var catalogItem = (payload.IsPricedFoodOrder || item.HasExplicitPrice)
+                ? null
+                : products.FirstOrDefault(p =>
+                    string.Equals(p.Name, item.Name, StringComparison.OrdinalIgnoreCase) ||
+                    p.Name.Contains(item.Name, StringComparison.OrdinalIgnoreCase));
 
-            var unitPrice = catalogItem?.Price ?? (item.Price > 0 ? item.Price : 185.00m);
+            var vendorItem = preResolvedVendor ?? allVendors.FirstOrDefault(v =>
+                string.Equals(v.ProductName, item.Name, StringComparison.OrdinalIgnoreCase) ||
+                v.ProductName.Contains(item.Name, StringComparison.OrdinalIgnoreCase) ||
+                item.Name.Contains(v.ProductName, StringComparison.OrdinalIgnoreCase));
+
+            // Respect customer's attached price when explicit (e.g. "rice 200, beans 500, beef 500")
+            var unitPrice = (item.HasExplicitPrice && item.Price > 0)
+                ? item.Price
+                : (catalogItem?.Price ?? vendorItem?.Price ?? (item.Price > 0 ? item.Price : 185.00m));
+
             var quantity = item.Quantity > 0 ? item.Quantity : 1;
             var itemTotal = unitPrice * quantity;
             total += itemTotal;
 
+            var itemName = (payload.IsPricedFoodOrder || item.HasExplicitPrice)
+                ? item.Name
+                : (catalogItem?.Name ?? vendorItem?.ProductName ?? item.Name);
+
+            var itemSpecs = (payload.IsPricedFoodOrder || item.HasExplicitPrice)
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Category"] = "Food & Dining",
+                    ["UnitPrice"] = $"₦{unitPrice:N2}"
+                }
+                : (lockedSpecs != null && lockedSpecs.Count > 0
+                    ? lockedSpecs
+                    : _verificationService.ExtractSpecifications(
+                        itemName,
+                        vendorItem?.ProductDescription ?? catalogItem?.Description,
+                        vendorItem?.ProductType ?? catalogItem?.Category));
+
             orderItems.Add(new OrderItem
             {
                 ProductId = catalogItem?.Id,
-                ItemName = catalogItem?.Name ?? item.Name,
+                VendorId = vendorItem?.Id,
+                ItemName = itemName,
+                ReferenceImageUrl = vendorItem?.ImageUrl ?? catalogItem?.ImageUrl,
+                SpecificationsJson = JsonSerializer.Serialize(itemSpecs),
                 UnitPrice = unitPrice,
                 Quantity = quantity,
                 TotalPrice = itemTotal
             });
+
+            if (vendorItem != null && string.IsNullOrWhiteSpace(resolvedPickup))
+            {
+                resolvedPickup = vendorItem.Address;
+            }
         }
 
         var resolvedDelivery = deliveryLocation != null && deliveryLocation.IsFound
             ? deliveryLocation.FormattedAddress
             : (!string.IsNullOrWhiteSpace(payload.DeliveryAddress) ? payload.DeliveryAddress : (deliveryAddress ?? "Registered Account Address"));
-
-        var resolvedPickup = pickupLocation != null && pickupLocation.IsFound
-            ? pickupLocation.FormattedAddress
-            : (!string.IsNullOrWhiteSpace(payload.PickupAddress) ? payload.PickupAddress : pickupAddress);
 
         var order = new Order
         {
@@ -605,6 +1105,8 @@ Assistant Response:";
             OrderNumber = orderNumber,
             TotalAmount = total,
             Status = "Confirmed",
+            VerificationStatus = "PendingProof",
+            EscrowStatus = "Pending",
             DeliveryAddress = resolvedDelivery,
             PickupAddress = resolvedPickup,
             PickupLatitude = pickupLocation?.Latitude,
@@ -618,8 +1120,71 @@ Assistant Response:";
             Items = orderItems
         };
 
-        _dbContext.Orders.Add(order);
-        await _dbContext.SaveChangesAsync();
+        var notifiedVendors = new List<Vendor>();
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+        try
+        {
+            _dbContext.Orders.Add(order);
+            await _dbContext.SaveChangesAsync();
+
+            var notifiedVendorIds = new HashSet<int>();
+            var allItemsSummary = string.Join(", ", order.Items.Select(i => $"{i.ItemName} (₦{i.TotalPrice:N0})"));
+            foreach (var item in order.Items)
+            {
+                var matchedVendor = (item.VendorId.HasValue
+                        ? allVendors.FirstOrDefault(v => v.Id == item.VendorId.Value)
+                        : null)
+                    ?? allVendors.FirstOrDefault(v =>
+                        string.Equals(v.ProductName, item.ItemName, StringComparison.OrdinalIgnoreCase) ||
+                        v.ProductName.Contains(item.ItemName, StringComparison.OrdinalIgnoreCase) ||
+                        item.ItemName.Contains(v.ProductName, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrWhiteSpace(order.PickupAddress) && (v.Address.Contains(order.PickupAddress, StringComparison.OrdinalIgnoreCase) || order.PickupAddress.Contains(v.StoreName, StringComparison.OrdinalIgnoreCase))));
+
+                if (matchedVendor != null && !notifiedVendorIds.Contains(matchedVendor.Id))
+                {
+                    notifiedVendorIds.Add(matchedVendor.Id);
+                    notifiedVendors.Add(matchedVendor);
+
+                    var notif = new VendorNotification
+                    {
+                        VendorId = matchedVendor.Id,
+                        OrderId = order.Id,
+                        Title = $"New Order #{order.OrderNumber} Received!",
+                        Message = $"Order #{order.OrderNumber} placed for: {allItemsSummary} | Total: ₦{order.TotalAmount:N2}. Specs locked. Upload AI Proof-of-Pack before dispatch! Destination: {order.DeliveryAddress}.",
+                        NotificationType = "NewOrder",
+                        CustomerDestination = order.DeliveryAddress,
+                        TransitDistanceKm = order.DistanceKm,
+                        IsRead = false,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    _dbContext.VendorNotifications.Add(notif);
+                }
+            }
+
+            if (notifiedVendorIds.Count > 0)
+            {
+                await _dbContext.SaveChangesAsync();
+                _logger.LogInformation("Dispatched {Count} vendor notifications for Order #{OrderNumber}", notifiedVendorIds.Count, order.OrderNumber);
+            }
+
+            await transaction.CommitAsync();
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync();
+            _logger.LogWarning(ex, "Transaction failed while creating Order #{OrderNumber}", order.OrderNumber);
+            throw;
+        }
+
+        // Dispatch external Admin & Vendor alerts (Telegram / Webhook / Email / SMS / WhatsApp) outside DB transaction
+        try
+        {
+            await _orderAlertService.NotifyOrderPlacedAsync(order, notifiedVendors);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "External order alerts failed for Order #{OrderNumber}", order.OrderNumber);
+        }
 
         return order;
     }
@@ -627,6 +1192,8 @@ Assistant Response:";
     private static string GenerateFallbackResponse(
         string message,
         List<Product> products,
+        List<Vendor> allVendors,
+        List<Vendor> matchedVendors,
         string? deliveryAddress,
         string? pickupAddress,
         LocationDetails? deliveryLocation,
@@ -657,7 +1224,26 @@ Assistant Response:";
             sb.AppendLine();
         }
 
-        // 4. Web Product Options with Locations on Map
+        // 4. Registered Platform Vendors in Lagos
+        if (matchedVendors != null && matchedVendors.Count > 0)
+        {
+            sb.AppendLine($"🏪 **Registered Platform Vendors Matching Your Request**:");
+            sb.AppendLine("I matched your search with verified physical vendor inventory in Lagos:");
+            sb.AppendLine();
+            foreach (var v in matchedVendors)
+            {
+                var priceStr = v.Price.HasValue ? $" • 💰 **₦{v.Price.Value:N2}**" : "";
+                sb.AppendLine($"- **{v.ProductName}** ({v.ProductType}){priceStr}");
+                sb.AppendLine($"  🏬 *Store*: **{v.StoreName}** (Vendor: {v.VendorName})");
+                sb.AppendLine($"  📍 *Address*: {v.Address}");
+                sb.AppendLine($"  ℹ️ {v.ProductDescription}");
+                sb.AppendLine();
+            }
+            sb.AppendLine("💡 You can ask me to **\"Order from this vendor\"** to dispatch courier delivery directly to your address!");
+            sb.AppendLine();
+        }
+
+        // 5. Web Product Options with Locations on Map
         if (webProducts.Count > 0)
         {
             sb.AppendLine($"🌐 **Live Product Options & Store Locations on the Map**:");
@@ -676,29 +1262,62 @@ Assistant Response:";
             return sb.ToString();
         }
 
-        // 5. Order intent handling
+        // 6. Order intent handling
         if (IsOrderingIntent(message))
         {
-            var matched = products.FirstOrDefault(p => message.Contains(p.Name, StringComparison.OrdinalIgnoreCase));
-            var itemName = matched?.Name ?? "Requested Procurement Item";
-            var itemPrice = matched?.Price ?? 185.00m;
+            var pricedFood = TryParsePricedFoodOrder(message, deliveryAddress, pickupAddress, null);
+            if (pricedFood != null && pricedFood.Items.Count > 0)
+            {
+                var matchedVendor = matchedVendors?.FirstOrDefault();
+                var fromAddr = pickupAddress ?? pricedFood.PickupAddress ?? matchedVendor?.Address;
+                var totalSum = pricedFood.Items.Sum(i => i.Price * (i.Quantity > 0 ? i.Quantity : 1));
+                var itemsJson = JsonSerializer.Serialize(pricedFood.Items.Select(i => new
+                {
+                    name = i.Name,
+                    quantity = i.Quantity > 0 ? i.Quantity : 1,
+                    price = i.Price
+                }));
 
-            sb.AppendLine($@"Excellent! I have prepared your order for **{itemName}** (${itemPrice:F2}).
-{(string.IsNullOrWhiteSpace(pickupAddress) ? "" : $"Procuring directly from: **{pickupAddress}**.\n")}Dispatching to: **{deliveryAddress ?? deliveryLocation?.FormattedAddress ?? "Default customer address"}**.
+                var breakdown = string.Join("\n", pricedFood.Items.Select(i => $"• **{i.Name}** (×{i.Quantity}): ₦{(i.Price * i.Quantity):N2}"));
+                sb.AppendLine($@"Excellent! I parsed your food order and summed the item prices:
+{breakdown}
+
+💰 **Total Order Cost**: **₦{totalSum:N2}**
+{(string.IsNullOrWhiteSpace(fromAddr) ? "" : $"🏪 Ordering From: **{fromAddr}**\n")}📍 Dispatching To: **{deliveryAddress ?? deliveryLocation?.FormattedAddress ?? pricedFood.DeliveryAddress}**
+
+```order
+{{
+  ""items"": {itemsJson},
+  ""pickupAddress"": ""{fromAddr ?? ""}"",
+  ""deliveryAddress"": ""{deliveryAddress ?? deliveryLocation?.FormattedAddress ?? pricedFood.DeliveryAddress}""
+}}
+```");
+                return sb.ToString();
+            }
+
+            var matchedProduct = products.FirstOrDefault(p => message.Contains(p.Name, StringComparison.OrdinalIgnoreCase));
+            var fallbackVendor = matchedVendors?.FirstOrDefault();
+            
+            var itemName = matchedProduct?.Name ?? fallbackVendor?.ProductName ?? "Requested Procurement Item";
+            var itemPrice = matchedProduct?.Price ?? fallbackVendor?.Price ?? 185.00m;
+            var fallbackFromAddr = pickupAddress ?? fallbackVendor?.Address;
+
+            sb.AppendLine($@"Excellent! I have prepared your order for **{itemName}** (₦{itemPrice:N2}).
+{(string.IsNullOrWhiteSpace(fallbackFromAddr) ? "" : $"Procuring directly from: **{fallbackFromAddr}**.\n")}Dispatching to: **{deliveryAddress ?? deliveryLocation?.FormattedAddress ?? "Default customer address"}**.
 
 ```order
 {{
   ""items"": [
     {{ ""name"": ""{itemName}"", ""quantity"": 1, ""price"": {itemPrice:F2} }}
   ],
-  ""pickupAddress"": ""{pickupAddress ?? ""}"",
+  ""pickupAddress"": ""{fallbackFromAddr ?? ""}"",
   ""deliveryAddress"": ""{deliveryAddress ?? deliveryLocation?.FormattedAddress ?? "Default customer address"}""
 }}
 ```");
             return sb.ToString();
         }
 
-        sb.AppendLine("Welcome to PrimeHomes AI! You can tell me an item you want to order and I will search the web for different options with their physical store locations on the map. You can also specify an address to order from, and we will handle direct procurement and dispatch for you!");
+        sb.AppendLine("Welcome to PrimeHomes AI! You can tell me an item you want to order and I will search registered vendors and the web for options with physical stores in Lagos. You can also specify an address to order from, and we will handle direct procurement and dispatch for you!");
         return sb.ToString();
     }
 
@@ -708,6 +1327,7 @@ Assistant Response:";
         public string? DeliveryAddress { get; set; }
         public string? PickupAddress { get; set; }
         public string? Notes { get; set; }
+        public bool IsPricedFoodOrder { get; set; }
     }
 
     private class OrderItemPayload
@@ -715,5 +1335,6 @@ Assistant Response:";
         public string Name { get; set; } = string.Empty;
         public int Quantity { get; set; } = 1;
         public decimal Price { get; set; }
+        public bool HasExplicitPrice { get; set; }
     }
 }
