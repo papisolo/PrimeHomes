@@ -104,7 +104,7 @@ export const SettingsScreen = ({ onClose, onOpenVendorRegister }) => {
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Backend Server Host (API Base)</Text>
         <Text style={styles.cardSub}>
-          Connect the mobile app to your PrimeHomes .NET 10 API server.
+          Connect the mobile app to your SendAI .NET 10 API server.
         </Text>
 
         <TextInput
@@ -195,7 +195,7 @@ export const SettingsScreen = ({ onClose, onOpenVendorRegister }) => {
           <Text style={[styles.cardTitle, { marginBottom: 0 }]}>Merchant & Vendor Network</Text>
         </View>
         <Text style={styles.cardSub}>
-          Register your physical store, products, and Lagos address. The PrimeHomes AI concierge searches registered inventory and calculates door-to-door courier dispatch automatically.
+          Register your physical store, products, and Lagos address. The SendAI concierge searches registered inventory and calculates door-to-door courier dispatch automatically.
         </Text>
 
         {onOpenVendorRegister && (

@@ -107,21 +107,27 @@ public class AIOrderService : IAIOrderService
 
         // 3b. Search Registered Platform Vendors for matching items, store names, or types
         var allVendors = await _dbContext.Vendors.AsNoTracking().Where(v => v.IsActive).ToListAsync();
-        var matchedVendors = SearchVendors(message, productSearchQuery, rawPickupQuery ?? pickupAddress, allVendors);
+        var (matchedVendors, hasExactVendorMatch, normalizedVendorQuery, namedVendorMatchCount) = SearchVendorsWithMatchInfo(
+            message, productSearchQuery, rawPickupQuery ?? pickupAddress, allVendors);
 
-        // If a vendor matches and pickup is not explicitly geocoded or matches vendor store name, link vendor store address & coordinates
+        // If a vendor matches and pickup is not an unrelated explicit external merchant address, link vendor store address & coordinates
         if (matchedVendors.Count > 0)
         {
             var topVendor = matchedVendors.First();
+            bool explicitExternalPickup = !string.IsNullOrWhiteSpace(rawPickupQuery) &&
+                !MatchesNamedVendor(topVendor, message.ToLowerInvariant(), rawPickupQuery.ToLowerInvariant()) &&
+                !topVendor.Address.Contains(rawPickupQuery, StringComparison.OrdinalIgnoreCase);
+
             var pickupMatchCandidate = rawPickupQuery ?? pickupAddress;
-            bool pickupNeedsResolution = string.IsNullOrWhiteSpace(pickupMatchCandidate) ||
+            bool pickupNeedsResolution = !explicitExternalPickup && (
+                string.IsNullOrWhiteSpace(pickupMatchCandidate) ||
                 (pickupLocation == null || !pickupLocation.IsFound) ||
                 (!string.IsNullOrWhiteSpace(pickupMatchCandidate) && (
                     pickupMatchCandidate.Contains(topVendor.StoreName, StringComparison.OrdinalIgnoreCase) || 
                     topVendor.StoreName.Contains(pickupMatchCandidate, StringComparison.OrdinalIgnoreCase) ||
                     pickupMatchCandidate.Contains(topVendor.VendorName, StringComparison.OrdinalIgnoreCase) ||
                     topVendor.VendorName.Contains(pickupMatchCandidate, StringComparison.OrdinalIgnoreCase)
-                ));
+                )));
 
             if (pickupNeedsResolution && topVendor.Latitude.HasValue && topVendor.Longitude.HasValue)
             {
@@ -169,7 +175,7 @@ public class AIOrderService : IAIOrderService
 
         // 5. Build System & Context Prompt for LLM
         var catalogContext = new StringBuilder();
-        catalogContext.AppendLine("Available PrimeHomes Catalog:");
+        catalogContext.AppendLine("Available SendAI Catalog:");
         foreach (var p in products.Take(10))
         {
             catalogContext.AppendLine($"- ID {p.Id}: \"{p.Name}\" (${p.Price:F2}) [{p.Category}] - {p.Description}");
@@ -210,7 +216,16 @@ public class AIOrderService : IAIOrderService
 
         if (matchedVendors.Count > 0)
         {
-            liveContext.AppendLine($"\nREGISTERED PLATFORM VENDORS (VERIFIED PHYSICAL STORES IN LAGOS):");
+            if (namedVendorMatchCount > 0)
+            {
+                liveContext.AppendLine($"\nREQUESTED VENDOR FIRST ({namedVendorMatchCount}), FOLLOWED BY SIMILAR PRODUCTS FROM OTHER VENDORS:");
+            }
+            else
+            {
+                liveContext.AppendLine(hasExactVendorMatch
+                    ? $"\nREGISTERED PLATFORM VENDORS WITH THIS ITEM ({matchedVendors.Count} verified stores in Lagos):"
+                    : $"\nRELATED REGISTERED PLATFORM VENDORS (No exact match for '{normalizedVendorQuery ?? productSearchQuery ?? message}', showing {matchedVendors.Count} closest stores in Lagos):");
+            }
             foreach (var v in matchedVendors)
             {
                 var priceStr = v.Price.HasValue ? $"NGN {v.Price.Value:N2}" : "Contact Store";
@@ -219,9 +234,21 @@ public class AIOrderService : IAIOrderService
                 liveContext.AppendLine($"  Store Address: {v.Address}");
                 liveContext.AppendLine($"  Description: {v.ProductDescription}");
             }
+            if (namedVendorMatchCount > 0 && matchedVendors.Count > namedVendorMatchCount)
+            {
+                liveContext.AppendLine("INSTRUCTION: Present the requested vendor first, then list the similar product options from the other vendors below it.");
+            }
+            else if (matchedVendors.Count > 1)
+            {
+                liveContext.AppendLine("INSTRUCTION: List ALL of these matching vendors clearly in your reply so the customer can compare them and click 'Order from Vendor' on their preferred store. Do NOT pick only one vendor or emit an ```order block when multiple vendors match and the customer has not chosen a specific store.");
+            }
+            else if (!hasExactVendorMatch)
+            {
+                liveContext.AppendLine($"INSTRUCTION: Inform the customer clearly that no vendor currently lists the exact requested item ('{normalizedVendorQuery ?? message}'), and present the closest related vendor options above. Do NOT emit an ```order block for a different model.");
+            }
         }
 
-        var systemPrompt = $@"You are the PrimeHomes AI Smart Concierge.
+        var systemPrompt = $@"You are the SendAI Smart Concierge.
 You assist customers with recommendations, custom orders, ordering from specific merchant addresses, live internet product options with map locations, and direct procurement.
 
 {catalogContext}
@@ -276,17 +303,20 @@ Assistant Response:";
 
         if (orderMatch.Success)
         {
-            try
+            if (IsOrderingIntent(message) || confirmOrder)
             {
-                var json = orderMatch.Groups[1].Value;
-                parsedAction = JsonSerializer.Deserialize<OrderActionPayload>(json, new JsonSerializerOptions
+                try
                 {
-                    PropertyNameCaseInsensitive = true
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to parse order JSON block from AI output.");
+                    var json = orderMatch.Groups[1].Value;
+                    parsedAction = JsonSerializer.Deserialize<OrderActionPayload>(json, new JsonSerializerOptions
+                    {
+                        PropertyNameCaseInsensitive = true
+                    });
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to parse order JSON block from AI output.");
+                }
             }
 
             cleanResponse = Regex.Replace(aiOutput, @"```order[\s\S]*?```", "").Trim();
@@ -311,6 +341,28 @@ Assistant Response:";
         else if (parsedAction == null && (IsOrderingIntent(message) || confirmOrder))
         {
             parsedAction = DetectOrderFromMessage(message, products, allVendors, deliveryAddress, pickupAddress, notes, selectedVendorId);
+        }
+
+        // If multiple platform vendors match the requested item (or only partial/related alternatives exist)
+        // and the user has not explicitly selected a store/vendor yet, show ALL matching vendors for selection
+        // instead of prematurely locking onto the first vendor — unless the user is ordering a specific catalog product or custom external store.
+        bool isPricedFood = parsedAction?.IsPricedFoodOrder == true;
+        bool isCatalogProductOrder = products.Any(p => message.Contains(p.Name, StringComparison.OrdinalIgnoreCase));
+        bool hasCustomExternalPickup = !string.IsNullOrWhiteSpace(rawPickupQuery) &&
+            !HasExplicitStoreInMessage(message, rawPickupQuery, matchedVendors);
+        bool hasExplicitStoreSelection =
+            confirmOrder ||
+            selectedVendorId.HasValue ||
+            isPricedFood ||
+            HasExplicitStoreInMessage(message, rawPickupQuery, matchedVendors);
+
+        if (matchedVendors.Count > 0 &&
+            !isCatalogProductOrder &&
+            !hasCustomExternalPickup &&
+            !hasExplicitStoreSelection &&
+            (matchedVendors.Count > 1 || !hasExactVendorMatch))
+        {
+            parsedAction = null;
         }
 
         // 8. Spec-Lock Check: Prevent ambiguous orders from shipping the wrong variant!
@@ -453,6 +505,11 @@ Assistant Response:";
         else if (matchedVendors.Count > 0)
         {
             actionType = "vendor_products_found";
+            if (namedVendorMatchCount > 0 || (!hasExplicitStoreSelection && (matchedVendors.Count > 1 || !hasExactVendorMatch)))
+            {
+                var displayQuery = string.IsNullOrWhiteSpace(normalizedVendorQuery) ? message.Trim() : normalizedVendorQuery;
+                cleanResponse = BuildVendorListSummary(displayQuery, matchedVendors, hasExactVendorMatch, namedVendorMatchCount);
+            }
         }
         else if (pickupLocation != null && pickupLocation.IsFound && (deliveryLocation == null || !deliveryLocation.IsFound))
         {
@@ -687,7 +744,134 @@ Assistant Response:";
             return matchedCatalog.Name;
         }
 
+        // Fallback: extract general product query from plain item searches or "I want to order <item>"
+        var generalQuery = CleanItemSearchPhrase(message, pickupAddress);
+        if (!string.IsNullOrWhiteSpace(generalQuery) && generalQuery.Length >= 3)
+        {
+            return generalQuery;
+        }
+
         return null;
+    }
+
+    private static readonly HashSet<string> SearchStopWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "i", "me", "my", "we", "you", "want", "need", "like", "would", "id", "i'd", "can", "could",
+        "please", "help", "to", "order", "buy", "purchase", "get", "find", "search", "show", "list",
+        "looking", "for", "from", "at", "in", "on", "of", "the", "a", "an", "and", "or", "with",
+        "any", "all", "vendors", "vendor", "stores", "store", "sellers", "seller", "shops", "shop",
+        "available", "lagos", "nigeria", "deliver", "delivery", "send", "ship", "where", "is", "are",
+        "do", "have", "carry", "sell", "selling", "that", "this", "item", "items", "product", "products"
+    };
+
+    private static string CleanItemSearchPhrase(string message, string? pickupAddress)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return string.Empty;
+
+        var working = message.Trim();
+        working = Regex.Replace(working, @"\s+\bfrom\s+[\s\S]+$", "", RegexOptions.IgnoreCase).Trim();
+        working = Regex.Replace(working, @"\s+\b(?:deliver to|send to|ship to|to address)\s+[\s\S]+$", "", RegexOptions.IgnoreCase).Trim();
+        working = Regex.Replace(working, @"\s+\bin\s+(?:lagos|surulere|ikeja|computer village|lekki|victoria island|ikoyi|yaba|alaba|abuja|nigeria)\b[\s\S]*$", "", RegexOptions.IgnoreCase).Trim();
+        working = Regex.Replace(working, @"^(?:please\s+)?(?:i\s+would\s+like\s+to|i'?d\s+like\s+to|i\s+want\s+to|can\s+i|could\s+i|where\s+can\s+i\s+(?:get|find|buy)|show\s+me|find\s+(?:me|all)?|search\s+for|looking\s+for)?\s*(?:order|buy|purchase|get)?\b[:\s]*", "", RegexOptions.IgnoreCase).Trim();
+        working = Regex.Replace(working, @"^(?:a|an|the|some|any)\s+", "", RegexOptions.IgnoreCase).Trim();
+
+        if (!string.IsNullOrWhiteSpace(pickupAddress))
+        {
+            working = working.Replace(pickupAddress, "", StringComparison.OrdinalIgnoreCase).Trim();
+        }
+
+        return working.Trim(' ', '.', ',', '!', '?', '"', '\'');
+    }
+
+    private static List<string> ExtractSearchTokens(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return new List<string>();
+
+        return Regex.Matches(text.ToLowerInvariant(), @"[a-z0-9]+")
+            .Select(m => m.Value)
+            .Where(t => !SearchStopWords.Contains(t) && (t.Length >= 2 || char.IsDigit(t[0])))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static bool ContainsWholeToken(string haystack, string token)
+    {
+        if (string.IsNullOrWhiteSpace(haystack) || string.IsNullOrWhiteSpace(token)) return false;
+        // Digits & short tokens require whole word boundaries (so "17" doesn't match "2017");
+        // longer alphabetic words allow prefix matching (e.g. "headphone" -> "headphones") without matching inside unrelated words ("phone" -> "headphones").
+        var pattern = char.IsDigit(token[0]) || token.Length < 4
+            ? $@"\b{Regex.Escape(token)}\b"
+            : $@"\b{Regex.Escape(token)}";
+        return Regex.IsMatch(haystack, pattern, RegexOptions.IgnoreCase);
+    }
+
+    private static bool HasExplicitStoreInMessage(string message, string? pickupQuery, List<Vendor> matchedVendors)
+    {
+        if (matchedVendors.Count == 0) return false;
+        var lowerMsg = message.ToLowerInvariant();
+        var lowerPickup = pickupQuery?.ToLowerInvariant() ?? string.Empty;
+
+        return matchedVendors.Any(v =>
+            lowerMsg.Contains(v.StoreName.ToLowerInvariant()) ||
+            lowerMsg.Contains(v.VendorName.ToLowerInvariant()) ||
+            lowerMsg.Contains(v.Address.ToLowerInvariant()) ||
+            (!string.IsNullOrWhiteSpace(lowerPickup) && (
+                v.StoreName.Contains(lowerPickup, StringComparison.OrdinalIgnoreCase) ||
+                lowerPickup.Contains(v.StoreName, StringComparison.OrdinalIgnoreCase) ||
+                v.Address.Contains(lowerPickup, StringComparison.OrdinalIgnoreCase))));
+    }
+
+    private static string BuildVendorListSummary(string query, List<Vendor> vendors, bool hasExactMatch, int namedVendorCount = 0)
+    {
+        var sb = new StringBuilder();
+        if (namedVendorCount > 0)
+        {
+            var named = vendors.Take(namedVendorCount).ToList();
+            var others = vendors.Skip(namedVendorCount).ToList();
+
+            sb.AppendLine($"🏪 **Requested Vendor**:");
+            foreach (var v in named)
+            {
+                var priceStr = v.Price.HasValue ? $"₦{v.Price.Value:N2}" : "Inquire Store";
+                sb.AppendLine($"• **{v.StoreName}** (Vendor: {v.VendorName}) — **{v.ProductName}** ({priceStr})");
+                sb.AppendLine($"  📍 {v.Address} • ⭐ {(v.Rating ?? 4.8):F1} • ✓ {v.ExactMatchRate:F0}% Match");
+            }
+
+            if (others.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine($"🔄 **Similar Products from Other Vendors ({others.Count})**:");
+                foreach (var v in others)
+                {
+                    var priceStr = v.Price.HasValue ? $"₦{v.Price.Value:N2}" : "Inquire Store";
+                    sb.AppendLine($"• **{v.StoreName}** — **{v.ProductName}** ({priceStr})");
+                    sb.AppendLine($"  📍 {v.Address} • ⭐ {(v.Rating ?? 4.8):F1} • ✓ {v.ExactMatchRate:F0}% Match");
+                }
+            }
+        }
+        else
+        {
+            if (hasExactMatch)
+            {
+                sb.AppendLine($"🏪 Found **{vendors.Count} verified vendor{(vendors.Count == 1 ? "" : "s")}** matching **{query}**:");
+            }
+            else
+            {
+                sb.AppendLine($"ℹ️ No registered vendor currently lists an exact match for **{query}**, so here {(vendors.Count == 1 ? "is the closest related vendor" : $"are {vendors.Count} related vendors")} available on SendAI:");
+            }
+            sb.AppendLine();
+
+            foreach (var v in vendors)
+            {
+                var priceStr = v.Price.HasValue ? $"₦{v.Price.Value:N2}" : "Inquire Store";
+                sb.AppendLine($"• **{v.StoreName}** — **{v.ProductName}** ({priceStr})");
+                sb.AppendLine($"  📍 {v.Address} • ⭐ {(v.Rating ?? 4.8):F1} • ✓ {v.ExactMatchRate:F0}% Match");
+            }
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("Tap **Order from Vendor** on any store card below to review quantity, image, and pay directly.");
+        return sb.ToString();
     }
 
     private static bool IsOrderingIntent(string message)
@@ -824,13 +1008,170 @@ Assistant Response:";
         };
     }
 
-    private static List<Vendor> SearchVendors(string message, string? searchQuery, string? pickupAddress, List<Vendor> vendors)
+    private static readonly HashSet<string> VendorNameGenericTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "hub", "tech", "masters", "master", "gadget", "gadgets", "phone", "phones", "smart",
+        "living", "automation", "audio", "sound", "lab", "kitchen", "bukka", "store", "shop",
+        "stores", "luxury", "interiors", "electronics", "services", "lagos", "nigeria"
+    };
+
+    private static bool MatchesNamedVendor(Vendor v, string lowerMsg, string lowerPickup)
+    {
+        var vStore = v.StoreName.ToLowerInvariant();
+        var vName = v.VendorName.ToLowerInvariant();
+
+        if (lowerMsg.Contains(vStore) || lowerMsg.Contains(vName))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(lowerPickup) && (
+            vStore.Contains(lowerPickup) || lowerPickup.Contains(vStore) ||
+            vName.Contains(lowerPickup) || lowerPickup.Contains(vName)))
+        {
+            return true;
+        }
+
+        // Match vendor owner's first/last name (e.g. "Babatunde", "Chidi", "Amina")
+        foreach (var namePart in Regex.Matches(vName, @"[a-z]{4,}").Select(m => m.Value))
+        {
+            if (Regex.IsMatch(lowerMsg, $@"\b{Regex.Escape(namePart)}\b", RegexOptions.IgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        // Match distinctive multi-word store name prefix (e.g. "Mama Put", "Computer Village Tech", "Surulere Gadget", "Lekki Audio", "Alaba Tech")
+        var storeWords = Regex.Matches(vStore, @"[a-z0-9]+")
+            .Select(m => m.Value)
+            .ToList();
+        if (storeWords.Count >= 2)
+        {
+            var twoWordPrefix = $"{storeWords[0]} {storeWords[1]}";
+            if (Regex.IsMatch(lowerMsg, $@"\b{Regex.Escape(twoWordPrefix)}\b", RegexOptions.IgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        // Match a unique brand word in StoreName (e.g. "Alaba" if only Alaba Tech Hub has it)
+        var distinctiveStoreTokens = storeWords
+            .Where(w => w.Length >= 4 && !VendorNameGenericTokens.Contains(w) &&
+                        !new[] { "surulere", "lekki", "ikeja", "victoria", "island", "ikoyi", "yaba" }.Contains(w))
+            .ToList();
+        if (distinctiveStoreTokens.Any(tok => Regex.IsMatch(lowerMsg, $@"\b{Regex.Escape(tok)}\b", RegexOptions.IgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static (List<Vendor> Matches, bool HasExactMatch, string NormalizedQuery, int NamedVendorCount) SearchVendorsWithMatchInfo(
+        string message,
+        string? searchQuery,
+        string? pickupAddress,
+        List<Vendor> vendors)
     {
         var lowerMsg = message.ToLowerInvariant();
-        var lowerQuery = searchQuery?.ToLowerInvariant() ?? "";
+        var cleanQuery = CleanItemSearchPhrase(!string.IsNullOrWhiteSpace(searchQuery) ? searchQuery : message, pickupAddress);
+        var lowerQuery = cleanQuery.ToLowerInvariant();
         var lowerPickup = pickupAddress?.ToLowerInvariant() ?? "";
+        var queryTokens = ExtractSearchTokens(cleanQuery);
+        if (queryTokens.Count == 0)
+        {
+            queryTokens = ExtractSearchTokens(message);
+        }
 
-        var matches = new List<Vendor>();
+        // 1. Check if the query explicitly mentions one or more vendors by StoreName or VendorName.
+        // When present, return the named vendor(s) FIRST, followed by different vendors offering similar products.
+        var namedVendors = vendors
+            .Where(v => MatchesNamedVendor(v, lowerMsg, lowerPickup))
+            .OrderByDescending(v => lowerMsg.Contains(v.StoreName.ToLowerInvariant()) || lowerMsg.Contains(v.VendorName.ToLowerInvariant()) ? 1 : 0)
+            .ThenByDescending(v => v.ExactMatchRate)
+            .ThenByDescending(v => v.Rating ?? 4.8)
+            .ToList();
+
+        if (namedVendors.Count > 0)
+        {
+            var namedIds = namedVendors.Select(v => v.Id).ToHashSet();
+
+            // Collect product similarity signals from both the named vendor's catalog item and any product keywords in the query
+            var similarityTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var nv in namedVendors)
+            {
+                foreach (var t in ExtractSearchTokens(nv.ProductName))
+                {
+                    if (!new[] { "pro", "max", "plus", "mini", "ultra", "lite", "new", "black", "white", "gold", "256gb", "512gb", "1tb", "custom", "meal", "bowl" }.Contains(t))
+                    {
+                        similarityTokens.Add(t);
+                    }
+                }
+            }
+            foreach (var qt in queryTokens)
+            {
+                bool isOnlyNamedVendorToken = namedVendors.Any(nv =>
+                    nv.StoreName.Contains(qt, StringComparison.OrdinalIgnoreCase) ||
+                    nv.VendorName.Contains(qt, StringComparison.OrdinalIgnoreCase));
+                if (!isOnlyNamedVendorToken)
+                {
+                    similarityTokens.Add(qt);
+                }
+            }
+
+            var similarVendors = new List<(Vendor Vendor, int Score)>();
+            foreach (var candidate in vendors)
+            {
+                if (namedIds.Contains(candidate.Id)) continue;
+
+                int simScore = 0;
+                var cProd = candidate.ProductName.ToLowerInvariant();
+                var cType = candidate.ProductType.ToLowerInvariant();
+                var cDesc = candidate.ProductDescription.ToLowerInvariant();
+                var cCombined = $"{cProd} {cType} {cDesc}";
+
+                // Same product category/type as the named vendor (e.g. both "Phone", "Electronics", "Smart Tech")
+                if (namedVendors.Any(nv => !string.IsNullOrWhiteSpace(nv.ProductType) &&
+                    string.Equals(nv.ProductType, candidate.ProductType, StringComparison.OrdinalIgnoreCase)))
+                {
+                    simScore += 100;
+                }
+
+                // Shared product tokens with named vendor product or query item
+                foreach (var tok in similarityTokens)
+                {
+                    if (ContainsWholeToken(cProd, tok))
+                    {
+                        simScore += 45;
+                    }
+                    else if (ContainsWholeToken(cCombined, tok))
+                    {
+                        simScore += 25;
+                    }
+                }
+
+                if (simScore > 0)
+                {
+                    similarVendors.Add((candidate, simScore));
+                }
+            }
+
+            var orderedSimilar = similarVendors
+                .OrderByDescending(s => s.Score)
+                .ThenByDescending(s => s.Vendor.ExactMatchRate)
+                .ThenByDescending(s => s.Vendor.Rating ?? 4.8)
+                .Select(s => s.Vendor)
+                .ToList();
+
+            var combined = namedVendors
+                .Concat(orderedSimilar)
+                .DistinctBy(v => v.Id)
+                .ToList();
+
+            return (combined, true, cleanQuery, namedVendors.Count);
+        }
+
+        var scored = new List<(Vendor Vendor, int Tier, int Score)>();
 
         foreach (var v in vendors)
         {
@@ -840,53 +1181,145 @@ Assistant Response:";
             var vType = v.ProductType.ToLowerInvariant();
             var vDesc = v.ProductDescription.ToLowerInvariant();
             var vAddr = v.Address.ToLowerInvariant();
+            var vCombined = $"{vProd} {vType} {vDesc} {vStore}";
 
-            bool isMatch = false;
+            int score = 0;
+            bool isExactOrAllTokenMatch = false;
 
-            // Direct search query or product name match
-            if (!string.IsNullOrWhiteSpace(lowerQuery) && (vProd.Contains(lowerQuery) || lowerQuery.Contains(vProd) || vType.Contains(lowerQuery)))
+            // Direct exact phrase / substring match on product name
+            if (!string.IsNullOrWhiteSpace(lowerQuery) && lowerQuery.Length >= 3 &&
+                (vProd.Contains(lowerQuery) || lowerQuery.Contains(vProd)))
             {
-                isMatch = true;
+                score += 300;
+                isExactOrAllTokenMatch = true;
             }
-            // Message contains store name, product name, or product type
-            else if (lowerMsg.Contains(vStore) || lowerMsg.Contains(vProd) || (!string.IsNullOrWhiteSpace(vType) && lowerMsg.Contains(vType)))
+            else if (lowerMsg.Contains(vStore) || lowerMsg.Contains(vProd))
             {
-                isMatch = true;
+                score += 250;
+                isExactOrAllTokenMatch = true;
             }
-            // Message contains vendor store name, owner name, or address keywords (e.g. Mama Put, surulere, ikeja, lekki)
-            else if (!string.IsNullOrWhiteSpace(lowerPickup) && (
+
+            // Explicit pickup / store / area match
+            bool matchesPickupStoreOrName = !string.IsNullOrWhiteSpace(lowerPickup) && (
                 vStore.Contains(lowerPickup) || lowerPickup.Contains(vStore) ||
-                vName.Contains(lowerPickup) || lowerPickup.Contains(vName) ||
-                vAddr.Contains(lowerPickup) || lowerPickup.Contains(vAddr)))
+                vName.Contains(lowerPickup) || lowerPickup.Contains(vName));
+            bool matchesPickupAddress = !string.IsNullOrWhiteSpace(lowerPickup) && (
+                vAddr.Contains(lowerPickup) || lowerPickup.Contains(vAddr));
+
+            if (matchesPickupStoreOrName)
             {
-                isMatch = true;
+                score += 200;
+                isExactOrAllTokenMatch = true;
             }
-            else
+            else if (matchesPickupAddress && queryTokens.Count == 0)
             {
-                // Keyword match for common queries + food keywords
-                var keywords = new[] { "phone", "iphone", "samsung", "gadget", "hub", "lock", "door lock", "furniture", "recliner", "camera", "chair", "food", "restaurant", "kitchen", "bukka" }
-                    .Concat(FoodKeywords);
-                foreach (var kw in keywords)
+                score += 180;
+                isExactOrAllTokenMatch = true;
+            }
+            else if (matchesPickupAddress)
+            {
+                // Location bonus when paired with a product token match
+                score += 40;
+            }
+
+            // Token-by-token scoring across all query words & model numbers
+            int matchedTokenCount = 0;
+            if (queryTokens.Count > 0)
+            {
+                int prodTokenCount = 0;
+
+                foreach (var token in queryTokens)
                 {
-                    if (lowerMsg.Contains(kw) && (vProd.Contains(kw) || vType.Contains(kw) || vDesc.Contains(kw) || vStore.Contains(kw)))
+                    bool inProd = ContainsWholeToken(vProd, token);
+                    bool inOther = ContainsWholeToken(vCombined, token);
+
+                    if (inProd)
                     {
-                        isMatch = true;
-                        break;
+                        matchedTokenCount++;
+                        prodTokenCount++;
+                        score += char.IsDigit(token[0]) ? 45 : 35;
+                    }
+                    else if (inOther)
+                    {
+                        matchedTokenCount++;
+                        score += 20;
+                    }
+                }
+
+                // All meaningful tokens matched this vendor (e.g. "iphone", "17", "pro", "max")
+                if (matchedTokenCount == queryTokens.Count)
+                {
+                    isExactOrAllTokenMatch = true;
+                    score += 150 + (prodTokenCount * 10);
+                }
+                else if (matchedTokenCount > 0)
+                {
+                    // Partial/related brand or category match (avoid matching solely on generic filler like "pro"/"max" without brand/product match)
+                    bool hasAnchorMatch = queryTokens.Any(t =>
+                        !new[] { "pro", "max", "plus", "mini", "ultra", "lite", "new", "black", "white", "gold" }.Contains(t) &&
+                        ContainsWholeToken(vCombined, t));
+
+                    if (hasAnchorMatch)
+                    {
+                        score += matchedTokenCount * 20;
+                    }
+                    else if (!isExactOrAllTokenMatch)
+                    {
+                        score = 0;
+                    }
+                }
+                else if (!matchesPickupStoreOrName)
+                {
+                    // Do not match solely on area address when the user asked for a specific item that does not match
+                    score = 0;
+                }
+            }
+
+            // Category / food keyword fallback if nothing scored yet
+            if (score == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(vType) && ContainsWholeToken(lowerMsg, vType))
+                {
+                    score += 60;
+                    isExactOrAllTokenMatch = true;
+                }
+                else
+                {
+                    foreach (var kw in FoodKeywords)
+                    {
+                        if (ContainsWholeToken(lowerMsg, kw) && (vProd.Contains(kw) || vDesc.Contains(kw) || vStore.Contains(kw)))
+                        {
+                            score += 50;
+                            break;
+                        }
                     }
                 }
             }
 
-            if (isMatch)
+            if (score > 0)
             {
-                matches.Add(v);
+                scored.Add((v, isExactOrAllTokenMatch ? 2 : 1, score));
             }
         }
 
-        return matches
+        if (scored.Count == 0)
+        {
+            return (new List<Vendor>(), false, cleanQuery, 0);
+        }
+
+        bool hasExact = scored.Any(s => s.Tier == 2);
+        var targetTier = hasExact ? 2 : 1;
+
+        var results = scored
+            .Where(s => s.Tier == targetTier)
+            .OrderByDescending(s => s.Score)
+            .ThenByDescending(s => s.Vendor.ExactMatchRate)
+            .ThenByDescending(s => s.Vendor.Rating ?? 4.8)
+            .Select(s => s.Vendor)
             .DistinctBy(v => v.Id)
-            .OrderByDescending(v => v.ExactMatchRate)
-            .ThenByDescending(v => v.Rating ?? 4.8)
             .ToList();
+
+        return (results, hasExact, cleanQuery, 0);
     }
 
     private static Vendor? ResolveVendorForItem(
@@ -930,7 +1363,7 @@ Assistant Response:";
                             Price = forcedVendor.Price ?? 185.00m
                         }
                     },
-                    DeliveryAddress = deliveryAddress ?? "PrimeHomes Default Address",
+                    DeliveryAddress = deliveryAddress ?? "SendAI Default Address",
                     PickupAddress = !string.IsNullOrWhiteSpace(pickupAddress) ? pickupAddress : forcedVendor.Address,
                     Notes = notes ?? $"Procured directly from vendor {forcedVendor.StoreName} ({forcedVendor.Address})"
                 };
@@ -948,7 +1381,7 @@ Assistant Response:";
                 {
                     new() { Name = matched.Name, Quantity = 1, Price = matched.Price }
                 },
-                DeliveryAddress = deliveryAddress ?? "PrimeHomes Default Address",
+                DeliveryAddress = deliveryAddress ?? "SendAI Default Address",
                 PickupAddress = pickupAddress,
                 Notes = notes ?? "AI requested catalog order"
             };
@@ -973,7 +1406,7 @@ Assistant Response:";
                         Price = matchedVendor.Price ?? 185.00m 
                     }
                 },
-                DeliveryAddress = deliveryAddress ?? "PrimeHomes Default Address",
+                DeliveryAddress = deliveryAddress ?? "SendAI Default Address",
                 PickupAddress = !string.IsNullOrWhiteSpace(pickupAddress) ? pickupAddress : matchedVendor.Address,
                 Notes = notes ?? $"Procured directly from vendor {matchedVendor.StoreName} ({matchedVendor.Address})"
             };
@@ -1317,7 +1750,7 @@ Assistant Response:";
             return sb.ToString();
         }
 
-        sb.AppendLine("Welcome to PrimeHomes AI! You can tell me an item you want to order and I will search registered vendors and the web for options with physical stores in Lagos. You can also specify an address to order from, and we will handle direct procurement and dispatch for you!");
+        sb.AppendLine("Welcome to SendAI! You can tell me an item you want to order and I will search registered vendors and the web for options with physical stores in Lagos. You can also specify an address to order from, and we will handle direct procurement and dispatch for you!");
         return sb.ToString();
     }
 

@@ -80,22 +80,31 @@ public class OrdersController : ControllerBase
         var orderNumber = $"PH-{Random.Shared.Next(100000, 999999)}";
         decimal totalAmount = 0;
         var orderItems = new List<OrderItem>();
+        Vendor? primaryMatchedVendor = null;
 
         var activeVendors = await _dbContext.Vendors.Where(v => v.IsActive).ToListAsync();
 
         foreach (var item in request.Items)
         {
             var product = item.ProductId.HasValue ? await _dbContext.Products.FindAsync(item.ProductId.Value) : null;
-            var vendor = product == null
-                ? activeVendors.FirstOrDefault(v =>
-                    string.Equals(v.ProductName, item.ItemName, StringComparison.OrdinalIgnoreCase) ||
-                    v.ProductName.Contains(item.ItemName, StringComparison.OrdinalIgnoreCase) ||
-                    item.ItemName.Contains(v.ProductName, StringComparison.OrdinalIgnoreCase))
-                : null;
+            var vendor = item.VendorId.HasValue
+                ? activeVendors.FirstOrDefault(v => v.Id == item.VendorId.Value)
+                : (product == null
+                    ? activeVendors.FirstOrDefault(v =>
+                        string.Equals(v.ProductName, item.ItemName, StringComparison.OrdinalIgnoreCase) ||
+                        v.ProductName.Contains(item.ItemName, StringComparison.OrdinalIgnoreCase) ||
+                        item.ItemName.Contains(v.ProductName, StringComparison.OrdinalIgnoreCase))
+                    : null);
+
+            primaryMatchedVendor ??= vendor;
 
             var itemName = product?.Name ?? vendor?.ProductName ?? item.ItemName;
             var unitPrice = product?.Price ?? vendor?.Price ?? (item.UnitPrice > 0 ? item.UnitPrice : 100.00m);
-            var quantity = item.Quantity > 0 ? item.Quantity : 1;
+            var quantity = item.Quantity > 0 ? Math.Min(item.Quantity, 1000) : 1;
+            if (string.IsNullOrWhiteSpace(itemName))
+            {
+                return BadRequest(new { message = "Each order item must include a valid item name." });
+            }
             var lineTotal = unitPrice * quantity;
             totalAmount += lineTotal;
 
@@ -117,6 +126,10 @@ public class OrdersController : ControllerBase
             });
         }
 
+        var resolvedPickup = !string.IsNullOrWhiteSpace(request.PickupAddress)
+            ? request.PickupAddress.Trim()
+            : primaryMatchedVendor?.Address;
+
         var order = new Order
         {
             UserId = userId.Value,
@@ -126,6 +139,7 @@ public class OrdersController : ControllerBase
             VerificationStatus = "PendingProof",
             EscrowStatus = "Pending",
             DeliveryAddress = string.IsNullOrWhiteSpace(request.DeliveryAddress) ? "Default Address" : request.DeliveryAddress.Trim(),
+            PickupAddress = resolvedPickup,
             ContactPhone = request.ContactPhone ?? string.Empty,
             Notes = request.Notes ?? string.Empty,
             CreatedAt = DateTime.UtcNow,
@@ -345,12 +359,14 @@ public record CreateOrderRequest(
     List<CreateOrderItemRequest> Items,
     string? DeliveryAddress,
     string? ContactPhone,
-    string? Notes
+    string? Notes,
+    string? PickupAddress = null
 );
 
 public record CreateOrderItemRequest(
     int? ProductId,
     string ItemName,
     decimal UnitPrice,
-    int Quantity
+    int Quantity,
+    int? VendorId = null
 );

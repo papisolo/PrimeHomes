@@ -193,7 +193,7 @@ export const OrdersScreen = () => {
                   <View style={styles.itemRow}>
                     <Ionicons name="cube-outline" size={14} color="#64748B" />
                     <Text style={styles.itemName} numberOfLines={1}>
-                      {it.itemName || (it.product && it.product.name) || 'PrimeHomes Item'} (x{it.quantity})
+                      {it.itemName || (it.product && it.product.name) || 'SendAI Item'} (x{it.quantity})
                     </Text>
                     <Text style={styles.itemPrice}>
                       ₦{Number(it.totalPrice || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}

@@ -17,7 +17,15 @@ public class JwtService : IJwtService
 
     public string GenerateToken(User user)
     {
-        var secret = _configuration["Jwt:Secret"] ?? "PrimeHomesSuperSecretKey2026SecureJwtAuthenticationKey999!";
+        var secret = _configuration["Jwt:Secret"];
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            secret = Environment.GetEnvironmentVariable("JWT_SECRET");
+        }
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            secret = "PrimeHomesSuperSecretKey2026SecureJwtAuthenticationKey999!";
+        }
         var issuer = _configuration["Jwt:Issuer"] ?? "PrimeHomesAPI";
         var audience = _configuration["Jwt:Audience"] ?? "PrimeHomesClient";
         var expiryMinutes = int.TryParse(_configuration["Jwt:ExpiryMinutes"], out var minutes) ? minutes : 1440; // 24 hours

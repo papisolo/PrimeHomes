@@ -143,7 +143,7 @@ export const VendorRegistrationModal = ({ visible, onClose, onVendorRegistered }
             </View>
             <View>
               <Text style={styles.title}>Vendor Registration</Text>
-              <Text style={styles.subtitle}>Register your physical store & products on PrimeHomes</Text>
+              <Text style={styles.subtitle}>Register your physical store & products on SendAI</Text>
             </View>
           </View>
 
@@ -160,7 +160,7 @@ export const VendorRegistrationModal = ({ visible, onClose, onVendorRegistered }
             </View>
             <Text style={styles.successTitle}>Store Registered Successfully!</Text>
             <Text style={styles.successSub}>
-              **{storeName}** has been mapped and verified on PrimeHomes. The AI Concierge can now search and route customer orders directly to your store!
+              **{storeName}** has been mapped and verified on SendAI. The AI Concierge can now search and route customer orders directly to your store!
             </Text>
             <TouchableOpacity style={styles.doneBtn} onPress={handleClose}>
               <Text style={styles.doneBtnText}>Done</Text>

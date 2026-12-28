@@ -47,13 +47,13 @@ public class OrderAlertService : IOrderAlertService
             : "Custom Order";
 
         var adminSubject = isPaymentConfirmed
-            ? $"💳 PAID Order #{order.OrderNumber} (₦{order.TotalAmount:N2}) — PrimeHomes"
-            : $"🛒 New Order #{order.OrderNumber} (₦{order.TotalAmount:N2}) — PrimeHomes";
+            ? $"💳 PAID Order #{order.OrderNumber} (₦{order.TotalAmount:N2}) — SendAI"
+            : $"🛒 New Order #{order.OrderNumber} (₦{order.TotalAmount:N2}) — SendAI";
 
         var adminBody = new StringBuilder();
         adminBody.AppendLine(isPaymentConfirmed
             ? $"Paystack payment confirmed (funds held in Escrow) for Order #{order.OrderNumber}."
-            : $"A new order (#{order.OrderNumber}) has been placed on PrimeHomes.");
+            : $"A new order (#{order.OrderNumber}) has been placed on SendAI.");
         adminBody.AppendLine();
         adminBody.AppendLine($"Items: {itemsSummary}");
         adminBody.AppendLine($"Total: ₦{order.TotalAmount:N2}");
@@ -81,8 +81,8 @@ public class OrderAlertService : IOrderAlertService
             if (string.IsNullOrWhiteSpace(vendor.PhoneNumber)) continue;
 
             var vendorSmsText = isPaymentConfirmed
-                ? $"PrimeHomes PAID Order #{order.OrderNumber}: {itemsSummary} (₦{order.TotalAmount:N0}). Deliver to: {order.DeliveryAddress}. Upload Proof-of-Pack before dispatch."
-                : $"PrimeHomes New Order #{order.OrderNumber}: {itemsSummary} (₦{order.TotalAmount:N0}). Deliver to: {order.DeliveryAddress}. Open Vendor Alerts to confirm & upload Proof-of-Pack.";
+                ? $"SendAI PAID Order #{order.OrderNumber}: {itemsSummary} (₦{order.TotalAmount:N0}). Deliver to: {order.DeliveryAddress}. Upload Proof-of-Pack before dispatch."
+                : $"SendAI New Order #{order.OrderNumber}: {itemsSummary} (₦{order.TotalAmount:N0}). Deliver to: {order.DeliveryAddress}. Open Vendor Alerts to confirm & upload Proof-of-Pack.";
 
             tasks.Add(SendSmsOrWhatsAppAsync(vendor.PhoneNumber, vendorSmsText));
         }

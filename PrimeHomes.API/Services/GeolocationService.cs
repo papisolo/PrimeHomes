@@ -23,7 +23,7 @@ public class GeolocationService : IGeolocationService
 
         if (!_httpClient.DefaultRequestHeaders.Contains("User-Agent"))
         {
-            _httpClient.DefaultRequestHeaders.Add("User-Agent", "PrimeHomesAPI/1.0 (support@primehomes.com)");
+            _httpClient.DefaultRequestHeaders.Add("User-Agent", "SendAI-API/1.0");
         }
     }
 

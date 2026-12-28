@@ -13,7 +13,7 @@ export const Header = ({ onOpenSettings, onOpenVendorRegister, onOpenNotificatio
           <Ionicons name="home" size={18} color="#10B981" />
         </View>
         <View>
-          <Text style={styles.brandTitle}>Prime<Text style={styles.brandAccent}>Homes</Text></Text>
+          <Text style={styles.brandTitle}>Send<Text style={styles.brandAccent}>AI</Text></Text>
           <Text style={styles.brandSubtitle}>AI Smart Concierge</Text>
         </View>
       </View>

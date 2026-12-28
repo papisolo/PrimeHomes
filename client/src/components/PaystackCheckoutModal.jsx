@@ -166,7 +166,7 @@ export const PaystackCheckoutModal = ({ paymentData, order, user, onSuccess, onC
                 </div>
                 <div className="bank-row">
                   <span>Beneficiary:</span>
-                  <strong>PrimeHomes Orders / {order.orderNumber}</strong>
+                  <strong>SendAI Orders / {order.orderNumber}</strong>
                 </div>
               </div>
             </div>

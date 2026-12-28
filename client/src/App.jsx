@@ -110,7 +110,7 @@ export function App() {
 
       {/* Footer */}
       <footer style={{ textAlign: 'center', padding: '24px 20px', borderTop: '1px solid var(--border-subtle)', color: 'var(--text-dim)', fontSize: '0.85rem' }}>
-        <p>PrimeHomes Fullstack AI Platform &bull; Powered by ASP.NET Core &bull; PostgreSQL &bull; Gemini Flash-Lite &bull; React Vite</p>
+        <p>SendAI Fullstack Platform &bull; Powered by ASP.NET Core &bull; PostgreSQL &bull; Gemini Flash-Lite &bull; React Vite</p>
       </footer>
 
       {/* Vendor Registration Modal */}

@@ -8,6 +8,7 @@ import {
   TextInput,
   ActivityIndicator,
   ScrollView,
+  Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { api } from '../services/api';
@@ -23,10 +24,26 @@ export const PaystackModal = ({ visible, onClose, initData, onPaymentSuccess }) 
 
   if (!initData) return null;
 
+  const isLiveGateway = !initData.isSimulation && !!initData.authorizationUrl && !initData.authorizationUrl.includes('/simulated/');
+
   const formattedAmount = Number(initData.amount || 0).toLocaleString('en-NG', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+
+  const handleOpenLivePaystack = async () => {
+    setError(null);
+    try {
+      const supported = await Linking.canOpenURL(initData.authorizationUrl);
+      if (!supported) {
+        setError('Unable to open Paystack checkout URL on this device.');
+        return;
+      }
+      await Linking.openURL(initData.authorizationUrl);
+    } catch (err) {
+      setError(err.message || 'Could not launch Paystack checkout.');
+    }
+  };
 
   const handlePay = async () => {
     setIsProcessing(true);
@@ -119,114 +136,136 @@ export const PaystackModal = ({ visible, onClose, initData, onPaymentSuccess }) 
                 <Text style={styles.bannerRef}>Ref: {initData.reference}</Text>
               </View>
 
-              {/* Channels */}
-              <View style={styles.channelRow}>
-                <TouchableOpacity
-                  style={[styles.channelTab, channel === 'card' && styles.channelTabActive]}
-                  onPress={() => setChannel('card')}
-                >
-                  <Ionicons
-                    name="card-outline"
-                    size={18}
-                    color={channel === 'card' ? '#09A5DB' : '#64748B'}
-                  />
-                  <Text style={[styles.channelText, channel === 'card' && styles.channelTextActive]}>
-                    Card
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.channelTab, channel === 'bank' && styles.channelTabActive]}
-                  onPress={() => setChannel('bank')}
-                >
-                  <Ionicons
-                    name="business-outline"
-                    size={18}
-                    color={channel === 'bank' ? '#09A5DB' : '#64748B'}
-                  />
-                  <Text style={[styles.channelText, channel === 'bank' && styles.channelTextActive]}>
-                    Transfer
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.channelTab, channel === 'ussd' && styles.channelTabActive]}
-                  onPress={() => setChannel('ussd')}
-                >
-                  <Ionicons
-                    name="phone-portrait-outline"
-                    size={18}
-                    color={channel === 'ussd' ? '#09A5DB' : '#64748B'}
-                  />
-                  <Text style={[styles.channelText, channel === 'ussd' && styles.channelTextActive]}>
-                    USSD
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Channel View */}
-              {channel === 'card' && (
+              {isLiveGateway ? (
                 <View style={styles.formContainer}>
-                  <Text style={styles.label}>Card Number</Text>
-                  <View style={styles.inputBox}>
-                    <Ionicons name="card-outline" size={18} color="#64748B" style={{ marginRight: 8 }} />
-                    <TextInput
-                      style={styles.input}
-                      value={cardNumber}
-                      onChangeText={setCardNumber}
-                      placeholder="0000 0000 0000 0000"
-                      placeholderTextColor="#94A3B8"
-                    />
-                  </View>
-
-                  <View style={styles.rowInputs}>
-                    <View style={{ flex: 1, marginRight: 8 }}>
-                      <Text style={styles.label}>Valid Till</Text>
-                      <TextInput
-                        style={styles.inputBoxSingle}
-                        value={cardExpiry}
-                        onChangeText={setCardExpiry}
-                        placeholder="MM/YY"
-                        placeholderTextColor="#94A3B8"
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.label}>CVV</Text>
-                      <TextInput
-                        style={styles.inputBoxSingle}
-                        value={cardCvv}
-                        onChangeText={setCardCvv}
-                        placeholder="123"
-                        placeholderTextColor="#94A3B8"
-                        secureTextEntry
-                      />
-                    </View>
-                  </View>
-
-                  <View style={styles.testBadge}>
-                    <Ionicons name="flask-outline" size={14} color="#F59E0B" />
-                    <Text style={styles.testBadgeText}>
-                      Test Mode Active: Pre-filled standard Paystack test credentials.
+                  <View style={styles.bankBox}>
+                    <Text style={styles.bankBoxLabel}>Live Paystack Hosted Checkout</Text>
+                    <Text style={styles.bankNote}>
+                      Tap below to complete payment securely via Paystack (Card, Bank Transfer, or USSD), then return and tap Verify Payment.
                     </Text>
                   </View>
-                </View>
-              )}
 
-              {channel === 'bank' && (
-                <View style={styles.bankBox}>
-                  <Text style={styles.bankBoxLabel}>Pay to Wema Bank / Paystack</Text>
-                  <Text style={styles.bankAccountNum}>9982 401 238</Text>
-                  <Text style={styles.bankDetails}>Beneficiary: PrimeHomes / Paystack Checkout</Text>
-                  <Text style={styles.bankNote}>Account expires in 30 minutes. Real-time confirmation.</Text>
+                  <TouchableOpacity
+                    style={[styles.payBtn, { marginBottom: 10, backgroundColor: '#09A5DB' }]}
+                    onPress={handleOpenLivePaystack}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="open-outline" size={16} color="#FFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.payBtnText}>Open Paystack Checkout (₦{formattedAmount})</Text>
+                  </TouchableOpacity>
                 </View>
-              )}
+              ) : (
+                <>
+                  {/* Channels */}
+                  <View style={styles.channelRow}>
+                    <TouchableOpacity
+                      style={[styles.channelTab, channel === 'card' && styles.channelTabActive]}
+                      onPress={() => setChannel('card')}
+                    >
+                      <Ionicons
+                        name="card-outline"
+                        size={18}
+                        color={channel === 'card' ? '#09A5DB' : '#64748B'}
+                      />
+                      <Text style={[styles.channelText, channel === 'card' && styles.channelTextActive]}>
+                        Card
+                      </Text>
+                    </TouchableOpacity>
 
-              {channel === 'ussd' && (
-                <View style={styles.bankBox}>
-                  <Text style={styles.bankBoxLabel}>Dial on registered mobile phone:</Text>
-                  <Text style={styles.bankAccountNum}>*737*000*499#</Text>
-                  <Text style={styles.bankDetails}>Supported: GTBank, Zenith, Access, UBA, FirstBank</Text>
-                </View>
+                    <TouchableOpacity
+                      style={[styles.channelTab, channel === 'bank' && styles.channelTabActive]}
+                      onPress={() => setChannel('bank')}
+                    >
+                      <Ionicons
+                        name="business-outline"
+                        size={18}
+                        color={channel === 'bank' ? '#09A5DB' : '#64748B'}
+                      />
+                      <Text style={[styles.channelText, channel === 'bank' && styles.channelTextActive]}>
+                        Transfer
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[styles.channelTab, channel === 'ussd' && styles.channelTabActive]}
+                      onPress={() => setChannel('ussd')}
+                    >
+                      <Ionicons
+                        name="phone-portrait-outline"
+                        size={18}
+                        color={channel === 'ussd' ? '#09A5DB' : '#64748B'}
+                      />
+                      <Text style={[styles.channelText, channel === 'ussd' && styles.channelTextActive]}>
+                        USSD
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Channel View */}
+                  {channel === 'card' && (
+                    <View style={styles.formContainer}>
+                      <Text style={styles.label}>Card Number</Text>
+                      <View style={styles.inputBox}>
+                        <Ionicons name="card-outline" size={18} color="#64748B" style={{ marginRight: 8 }} />
+                        <TextInput
+                          style={styles.input}
+                          value={cardNumber}
+                          onChangeText={setCardNumber}
+                          placeholder="0000 0000 0000 0000"
+                          placeholderTextColor="#94A3B8"
+                        />
+                      </View>
+
+                      <View style={styles.rowInputs}>
+                        <View style={{ flex: 1, marginRight: 8 }}>
+                          <Text style={styles.label}>Valid Till</Text>
+                          <TextInput
+                            style={styles.inputBoxSingle}
+                            value={cardExpiry}
+                            onChangeText={setCardExpiry}
+                            placeholder="MM/YY"
+                            placeholderTextColor="#94A3B8"
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.label}>CVV</Text>
+                          <TextInput
+                            style={styles.inputBoxSingle}
+                            value={cardCvv}
+                            onChangeText={setCardCvv}
+                            placeholder="123"
+                            placeholderTextColor="#94A3B8"
+                            secureTextEntry
+                          />
+                        </View>
+                      </View>
+
+                      <View style={styles.testBadge}>
+                        <Ionicons name="flask-outline" size={14} color="#F59E0B" />
+                        <Text style={styles.testBadgeText}>
+                          Test Mode Active: Pre-filled standard Paystack test credentials.
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+
+                  {channel === 'bank' && (
+                    <View style={styles.bankBox}>
+                      <Text style={styles.bankBoxLabel}>Pay to Wema Bank / Paystack</Text>
+                      <Text style={styles.bankAccountNum}>9982 401 238</Text>
+                      <Text style={styles.bankDetails}>Beneficiary: SendAI / Paystack Checkout</Text>
+                      <Text style={styles.bankNote}>Account expires in 30 minutes. Real-time confirmation.</Text>
+                    </View>
+                  )}
+
+                  {channel === 'ussd' && (
+                    <View style={styles.bankBox}>
+                      <Text style={styles.bankBoxLabel}>Dial on registered mobile phone:</Text>
+                      <Text style={styles.bankAccountNum}>*737*000*499#</Text>
+                      <Text style={styles.bankDetails}>Supported: GTBank, Zenith, Access, UBA, FirstBank</Text>
+                    </View>
+                  )}
+                </>
               )}
 
               {error && (
@@ -236,7 +275,7 @@ export const PaystackModal = ({ visible, onClose, initData, onPaymentSuccess }) 
                 </View>
               )}
 
-              {/* Pay Button */}
+              {/* Pay / Verify Button */}
               <TouchableOpacity
                 style={styles.payBtn}
                 onPress={handlePay}
@@ -248,7 +287,9 @@ export const PaystackModal = ({ visible, onClose, initData, onPaymentSuccess }) 
                 ) : (
                   <>
                     <Ionicons name="lock-closed" size={16} color="#FFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.payBtnText}>Pay ₦{formattedAmount}</Text>
+                    <Text style={styles.payBtnText}>
+                      {isLiveGateway ? 'Verify Payment Completed' : `Pay ₦${formattedAmount}`}
+                    </Text>
                   </>
                 )}
               </TouchableOpacity>

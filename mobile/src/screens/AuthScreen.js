@@ -93,8 +93,8 @@ export const AuthScreen = ({ onOpenSettings }) => {
           <View style={styles.logoBadge}>
             <Ionicons name="home" size={32} color="#10B981" />
           </View>
-          <Text style={styles.brandTitle}>Prime<Text style={styles.brandAccent}>Homes</Text></Text>
-          <Text style={styles.brandSubtitle}>Luxury Real Estate & AI Smart Living</Text>
+          <Text style={styles.brandTitle}>Send<Text style={styles.brandAccent}>AI</Text></Text>
+          <Text style={styles.brandSubtitle}>AI Smart Concierge & Verified Marketplace</Text>
         </View>
 
         {/* Card */}
@@ -123,7 +123,7 @@ export const AuthScreen = ({ onOpenSettings }) => {
               <Ionicons name="person-outline" size={18} color="#64748B" style={{ marginRight: 8 }} />
               <TextInput
                 style={styles.input}
-                placeholder={isRegister ? 'Enter username' : 'demo or user@primehomes.com'}
+                placeholder={isRegister ? 'Enter username' : 'demo or user@sendai.app'}
                 placeholderTextColor="#94A3B8"
                 value={username}
                 onChangeText={setUsername}

@@ -12,6 +12,7 @@ import {
   Platform,
   ScrollView,
   Alert,
+  Modal,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -38,7 +39,7 @@ export const AiChatScreen = ({ onNavigateToOrders }) => {
     {
       id: 'welcome',
       role: 'assistant',
-      content: `Hello ${user?.fullName ? user.fullName.split(' ')[0] : 'there'}! I am your PrimeHomes AI Smart Concierge.
+      content: `Hello ${user?.fullName ? user.fullName.split(' ')[0] : 'there'}! I am your SendAI Smart Concierge.
 
 You can:
 1. Provide an item you want to order — I'll explore options, live store locations, and transit distance.
@@ -64,6 +65,13 @@ What can I assist you with today?`,
 
   // Vendor Registration Modal State
   const [vendorModalVisible, setVendorModalVisible] = useState(false);
+
+  // Direct Vendor Order Modal State (bypasses AI re-prompting)
+  const [selectedVendorOrder, setSelectedVendorOrder] = useState(null);
+  const [vendorOrderQty, setVendorOrderQty] = useState(1);
+  const [vendorDeliveryAddress, setVendorDeliveryAddress] = useState('Plot 14 Admiralty Way, Lekki Phase 1, Lagos');
+  const [vendorOrderNotes, setVendorOrderNotes] = useState('');
+  const [isPlacingVendorOrder, setIsPlacingVendorOrder] = useState(false);
 
   const flatListRef = useRef(null);
 
@@ -312,9 +320,78 @@ What can I assist you with today?`,
       });
       setPaystackVisible(true);
     } catch (err) {
-      alert(`Could not initialize Paystack: ${err.message}`);
+      Alert.alert(
+        err?.status === 401 ? 'Session Expired' : 'Paystack Error',
+        err?.status === 401
+          ? 'Your session has expired. Please sign in again to complete payment.'
+          : `Could not initialize Paystack: ${err.message}`
+      );
     } finally {
       setIsSending(false);
+    }
+  };
+
+  const handleOpenVendorOrderModal = (vendor) => {
+    setSelectedVendorOrder(vendor);
+    setVendorOrderQty(1);
+    setVendorOrderNotes('');
+  };
+
+  const handleConfirmDirectVendorOrder = async () => {
+    if (!selectedVendorOrder || isPlacingVendorOrder) return;
+    const deliveryAddr = vendorDeliveryAddress.trim() || 'Plot 14 Admiralty Way, Lekki Phase 1, Lagos';
+    setIsPlacingVendorOrder(true);
+
+    try {
+      const unitPrice = Number(selectedVendorOrder.price || 100);
+      const orderPayload = {
+        deliveryAddress: deliveryAddr,
+        pickupAddress: selectedVendorOrder.address || '',
+        contactPhone: '',
+        notes: vendorOrderNotes.trim() || `Direct vendor order from ${selectedVendorOrder.storeName}`,
+        items: [
+          {
+            vendorId: selectedVendorOrder.id,
+            itemName: selectedVendorOrder.productName,
+            unitPrice,
+            quantity: vendorOrderQty,
+          },
+        ],
+      };
+
+      const createdOrder = await api.createOrder(orderPayload, token);
+      const vendorSnapshot = selectedVendorOrder;
+      setSelectedVendorOrder(null);
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `v-ord-${Date.now()}`,
+          role: 'assistant',
+          content: `Direct order #${createdOrder.orderNumber} placed with **${vendorSnapshot.storeName}**! Your vendor has been notified and Paystack checkout is ready.`,
+          orderPreview: {
+            orderId: createdOrder.id,
+            orderNumber: createdOrder.orderNumber,
+            totalAmount: createdOrder.totalAmount,
+            deliveryAddress: createdOrder.deliveryAddress,
+            verificationStatus: createdOrder.verificationStatus,
+            deliveryPin: createdOrder.deliveryPin,
+            items: createdOrder.items,
+          },
+          timestamp: new Date(),
+        },
+      ]);
+
+      await handlePayOrder(createdOrder.id, createdOrder.totalAmount, createdOrder.orderNumber);
+    } catch (err) {
+      Alert.alert(
+        err?.status === 401 ? 'Session Expired' : 'Order Error',
+        err?.status === 401
+          ? 'Your session has expired. Please sign in again to place an order.'
+          : (err.message || 'Could not place vendor order.')
+      );
+    } finally {
+      setIsPlacingVendorOrder(false);
     }
   };
 
@@ -366,7 +443,7 @@ What can I assist you with today?`,
             <View style={styles.statusDotGreen} />
             <Text style={styles.modelPillText}>qwen2.5 Online</Text>
           </View>
-          <Text style={styles.heroTagline}>PrimeHomes Spatial Intelligence</Text>
+          <Text style={styles.heroTagline}>SendAI Spatial Intelligence</Text>
         </View>
       </View>
     </View>
@@ -448,7 +525,13 @@ What can I assist you with today?`,
             <LocationCard
               locationDetails={item.locationDetails}
               onOrderPress={() => {
-                const query = `Please confirm order for delivery to ${item.locationDetails.detectedLocation}`;
+                const dest =
+                  item.locationDetails.formattedAddress ||
+                  item.locationDetails.query ||
+                  item.locationDetails.city ||
+                  item.locationDetails.detectedLocation ||
+                  'Lagos, Nigeria';
+                const query = `Please confirm order for delivery to ${dest}`;
                 sendMessage(query);
               }}
             />
@@ -467,10 +550,7 @@ What can I assist you with today?`,
                 <VendorCard
                   key={vendor.id || `v-${idx}`}
                   vendor={vendor}
-                  onOrderPress={(v) => {
-                    const orderText = `I want to order ${v.productName} from ${v.storeName}, ${v.address}`;
-                    sendMessage(orderText);
-                  }}
+                  onOrderPress={handleOpenVendorOrderModal}
                 />
               ))}
             </View>
@@ -731,13 +811,138 @@ What can I assist you with today?`,
             {
               id: `v-reg-${Date.now()}`,
               role: 'assistant',
-              content: `🎉 Congratulations! Your store "${vendor.storeName}" by ${vendor.vendorName} is now registered on PrimeHomes with product "${vendor.productName}" (${vendor.productType}).\n\nYour address at ${vendor.address} is geocoded and visible to buyers across Lagos!`,
+              content: `🎉 Congratulations! Your store "${vendor.storeName}" by ${vendor.vendorName} is now registered on SendAI with product "${vendor.productName}" (${vendor.productType}).\n\nYour address at ${vendor.address} is geocoded and visible to buyers across Lagos!`,
               matchedVendors: [vendor],
               timestamp: new Date(),
             },
           ]);
         }}
       />
+
+      {/* Direct Vendor Order Modal (No AI Re-Prompt) */}
+      <Modal
+        visible={!!selectedVendorOrder}
+        transparent
+        animationType="slide"
+        onRequestClose={() => !isPlacingVendorOrder && setSelectedVendorOrder(null)}
+      >
+        <View style={styles.vendorModalOverlay}>
+          <View style={styles.vendorOrderModal}>
+            <View style={styles.vendorModalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="storefront" size={18} color="#10B981" />
+                <Text style={styles.vendorModalTitle}>Direct Vendor Order</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => !isPlacingVendorOrder && setSelectedVendorOrder(null)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            {selectedVendorOrder && (
+              <View>
+                <View style={styles.vendorSummaryCard}>
+                  <View style={styles.vendorSummaryRow}>
+                    {selectedVendorOrder.imageUrl ? (
+                      <Image
+                        source={{ uri: selectedVendorOrder.imageUrl }}
+                        style={styles.vendorSummaryImg}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <View style={styles.vendorSummaryImgFallback}>
+                        <Ionicons name="cube-outline" size={26} color="#10B981" />
+                      </View>
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.vendorSummaryStore}>{selectedVendorOrder.storeName}</Text>
+                      <Text style={styles.vendorSummaryProduct}>{selectedVendorOrder.productName}</Text>
+                      {selectedVendorOrder.productDescription ? (
+                        <Text style={styles.vendorSummaryDesc} numberOfLines={2}>
+                          {selectedVendorOrder.productDescription}
+                        </Text>
+                      ) : null}
+                      <Text style={styles.vendorSummaryAddress} numberOfLines={2}>
+                        Pickup: {selectedVendorOrder.address}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.vendorSummaryPriceRow}>
+                    <Text style={styles.vendorSummaryUnitPrice}>
+                      ₦{Number(selectedVendorOrder.price || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })} each
+                    </Text>
+                    <Text style={styles.vendorSummaryMatch}>
+                      ✓ {Number(selectedVendorOrder.exactMatchRate ?? 100).toFixed(0)}% Match
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.vendorQtyRow}>
+                  <Text style={styles.vendorInputLabel}>Quantity</Text>
+                  <View style={styles.qtyControls}>
+                    <TouchableOpacity
+                      style={styles.qtyBtn}
+                      onPress={() => setVendorOrderQty((q) => Math.max(1, q - 1))}
+                    >
+                      <Ionicons name="remove" size={16} color="#0F172A" />
+                    </TouchableOpacity>
+                    <Text style={styles.qtyValue}>{vendorOrderQty}</Text>
+                    <TouchableOpacity
+                      style={styles.qtyBtn}
+                      onPress={() => setVendorOrderQty((q) => q + 1)}
+                    >
+                      <Ionicons name="add" size={16} color="#0F172A" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <Text style={styles.vendorInputLabel}>Delivery Destination</Text>
+                <TextInput
+                  style={styles.vendorModalInput}
+                  value={vendorDeliveryAddress}
+                  onChangeText={setVendorDeliveryAddress}
+                  placeholder="Enter delivery address in Lagos"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <Text style={styles.vendorInputLabel}>Exact Spec / Order Note (Optional)</Text>
+                <TextInput
+                  style={styles.vendorModalInput}
+                  value={vendorOrderNotes}
+                  onChangeText={setVendorOrderNotes}
+                  placeholder="e.g. Color, size, or delivery instructions"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <View style={styles.vendorTotalBar}>
+                  <Text style={styles.vendorTotalLabel}>Total Amount</Text>
+                  <Text style={styles.vendorTotalValue}>
+                    ₦{(Number(selectedVendorOrder.price || 0) * vendorOrderQty).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  style={styles.vendorPayBtn}
+                  onPress={handleConfirmDirectVendorOrder}
+                  disabled={isPlacingVendorOrder}
+                  activeOpacity={0.85}
+                >
+                  {isPlacingVendorOrder ? (
+                    <ActivityIndicator size="small" color="#FFF" />
+                  ) : (
+                    <>
+                      <Ionicons name="card" size={17} color="#FFF" style={{ marginRight: 8 }} />
+                      <Text style={styles.vendorPayBtnText}>Place Order & Pay with Paystack</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 };
@@ -1289,5 +1494,178 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: '#94A3B8',
     fontWeight: '500',
+  },
+  vendorModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  vendorOrderModal: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    padding: 20,
+    paddingBottom: 28,
+  },
+  vendorModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  vendorModalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  vendorSummaryCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 12,
+    marginBottom: 14,
+  },
+  vendorSummaryRow: {
+    flexDirection: 'row',
+    gap: 12,
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  vendorSummaryImg: {
+    width: 72,
+    height: 72,
+    borderRadius: 10,
+    backgroundColor: '#E2E8F0',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  vendorSummaryImgFallback: {
+    width: 72,
+    height: 72,
+    borderRadius: 10,
+    backgroundColor: 'rgba(16, 185, 129, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.25)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  vendorSummaryStore: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#10B981',
+    marginBottom: 2,
+  },
+  vendorSummaryProduct: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 3,
+  },
+  vendorSummaryDesc: {
+    fontSize: 11.5,
+    color: '#475569',
+    marginBottom: 3,
+    lineHeight: 15,
+  },
+  vendorSummaryAddress: {
+    fontSize: 11.5,
+    color: '#64748B',
+  },
+  vendorSummaryPriceRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  vendorSummaryUnitPrice: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  vendorSummaryMatch: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#059669',
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+  },
+  vendorQtyRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  qtyControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  qtyBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  qtyValue: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0F172A',
+    minWidth: 20,
+    textAlign: 'center',
+  },
+  vendorInputLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+    marginBottom: 5,
+  },
+  vendorModalInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: '#0F172A',
+    marginBottom: 12,
+  },
+  vendorTotalBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    marginBottom: 12,
+  },
+  vendorTotalLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  vendorTotalValue: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#10B981',
+  },
+  vendorPayBtn: {
+    backgroundColor: '#10B981',
+    borderRadius: 12,
+    paddingVertical: 13,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  vendorPayBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

@@ -484,7 +484,7 @@ export const OrdersList = ({ onNavigateToChat }) => {
               <h3 style={{ margin: 0 }}>Report Wrong / Damaged Item (#{disputeOrderTarget.orderNumber})</h3>
             </div>
             <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: 14 }}>
-              Upload a photo of what arrived. PrimeHomes AI compares your arrival photo against the locked order specifications and the vendor&apos;s pre-dispatch Proof-of-Pack photo.
+              Upload a photo of what arrived. SendAI compares your arrival photo against the locked order specifications and the vendor&apos;s pre-dispatch Proof-of-Pack photo.
             </p>
             <form onSubmit={handleSubmitDispute}>
               <div className="form-group">

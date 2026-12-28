@@ -84,7 +84,9 @@ public class VendorsController : ControllerBase
             Price = dto.Price,
             PhoneNumber = dto.PhoneNumber?.Trim(),
             Email = dto.Email?.Trim(),
-            ImageUrl = dto.ImageUrl?.Trim(),
+            ImageUrl = !string.IsNullOrWhiteSpace(dto.ImageUrl)
+                ? dto.ImageUrl.Trim()
+                : Vendor.ResolveDefaultImageUrl(dto.ProductName, dto.ProductType),
             SpecificationsJson = specsJson,
             Latitude = latitude,
             Longitude = longitude,

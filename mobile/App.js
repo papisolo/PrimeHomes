@@ -55,7 +55,7 @@ const MainNavigator = () => {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#10B981" />
-        <Text style={styles.loadingText}>Initializing PrimeHomes Mobile...</Text>
+        <Text style={styles.loadingText}>Initializing SendAI Mobile...</Text>
       </View>
     );
   }

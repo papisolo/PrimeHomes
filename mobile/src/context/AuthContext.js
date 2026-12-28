@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { api } from '../services/api';
+import { api, setUnauthorizedHandler } from '../services/api';
 
 const AuthContext = createContext();
 
@@ -12,8 +12,27 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  const clearStoredSession = async () => {
+    setToken(null);
+    setUser(null);
+    try {
+      await AsyncStorage.removeItem(TOKEN_KEY);
+      await AsyncStorage.removeItem(USER_KEY);
+    } catch (e) {
+      console.warn('Failed to clear storage:', e);
+    }
+  };
+
+  const logout = useCallback(async () => {
+    await clearStoredSession();
+  }, []);
+
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearStoredSession();
+    });
     loadStoredSession();
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   const loadStoredSession = async () => {
@@ -21,8 +40,28 @@ export const AuthProvider = ({ children }) => {
       const storedToken = await AsyncStorage.getItem(TOKEN_KEY);
       const storedUser = await AsyncStorage.getItem(USER_KEY);
       if (storedToken && storedUser) {
-        setToken(storedToken);
-        setUser(JSON.parse(storedUser));
+        const parsedUser = JSON.parse(storedUser);
+        try {
+          const freshUser = await api.getCurrentUser(storedToken);
+          const normalizedUser = {
+            userId: freshUser.id ?? parsedUser.userId,
+            username: freshUser.username ?? parsedUser.username,
+            email: freshUser.email ?? parsedUser.email,
+            fullName: freshUser.fullName ?? parsedUser.fullName,
+            role: freshUser.role ?? parsedUser.role,
+          };
+          setToken(storedToken);
+          setUser(normalizedUser);
+          await AsyncStorage.setItem(USER_KEY, JSON.stringify(normalizedUser));
+        } catch (verifyErr) {
+          if (verifyErr?.status === 401 || verifyErr?.status === 403 || verifyErr?.status === 404) {
+            await clearStoredSession();
+          } else {
+            // Keep cached session on transient offline/network error
+            setToken(storedToken);
+            setUser(parsedUser);
+          }
+        }
       }
     } catch (e) {
       console.warn('Failed to restore session:', e);
@@ -76,17 +115,6 @@ export const AuthProvider = ({ children }) => {
       return { success: false, message: error.message || 'Registration failed' };
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const logout = async () => {
-    setToken(null);
-    setUser(null);
-    try {
-      await AsyncStorage.removeItem(TOKEN_KEY);
-      await AsyncStorage.removeItem(USER_KEY);
-    } catch (e) {
-      console.warn('Failed to clear storage on logout:', e);
     }
   };
 

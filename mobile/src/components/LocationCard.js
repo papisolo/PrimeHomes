@@ -7,11 +7,19 @@ export const LocationCard = ({ locationDetails, onOrderPress }) => {
 
   const {
     detectedLocation,
+    formattedAddress,
+    query,
+    city,
     resolvedCoordinates,
+    latitude,
+    longitude,
     vendorSuggestions,
     estimatedDistanceKm,
     deliveryNote,
   } = locationDetails;
+
+  const displayLocation = detectedLocation || formattedAddress || query || city || 'Lagos, Nigeria';
+  const coords = resolvedCoordinates || (latitude != null && longitude != null ? { lat: latitude, lng: longitude } : null);
 
   return (
     <View style={styles.card}>
@@ -35,10 +43,10 @@ export const LocationCard = ({ locationDetails, onOrderPress }) => {
         <View style={styles.dotDestination} />
         <View style={{ flex: 1 }}>
           <Text style={styles.locationLabel}>Delivery Destination</Text>
-          <Text style={styles.locationValue}>{detectedLocation || 'Lagos, Nigeria'}</Text>
-          {resolvedCoordinates && (
+          <Text style={styles.locationValue}>{displayLocation}</Text>
+          {coords && (
             <Text style={styles.coords}>
-              {resolvedCoordinates.lat?.toFixed(4)}° N, {resolvedCoordinates.lng?.toFixed(4)}° E
+              {coords.lat?.toFixed(4)}° N, {coords.lng?.toFixed(4)}° E
             </Text>
           )}
         </View>

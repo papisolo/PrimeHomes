@@ -6,7 +6,7 @@ services:
     plan: free # Upgrade to starter for always-on production (no 15-min spin-down)
     dockerfilePath: ./PrimeHomes.API/Dockerfile
     dockerContext: ./PrimeHomes.API
-    healthCheckPath: /api/payment/config
+    healthCheckPath: /health
     envVars:
       - key: ASPNETCORE_ENVIRONMENT
         value: Production
@@ -16,22 +16,40 @@ services:
           property: connectionString
       - key: Jwt__Secret
         generateValue: true
+      - key: SEED_DEMO_USER
+        value: "false"
+      - key: App__FrontendUrl
+        sync: false # Set to your deployed frontend URL (e.g. https://sendai-web.onrender.com)
+      - key: Cors__AllowedOrigins
+        sync: false # Comma-separated origins (e.g. https://sendai-web.onrender.com)
       - key: AI__Provider
         value: Gemini
       - key: AI__Gemini__Model
         value: gemini-3.5-flash-lite
       - key: AI__Gemini__ApiKey
-        sync: false # Optional: enter Google AI Studio key in Render dashboard
+        sync: false # Required for AI chat/visual search: enter Google AI Studio key in Render dashboard
       - key: Paystack__SecretKey
-        sync: false # Enter Paystack secret key (sk_test_... or sk_live_...)
+        sync: false # Required in Production: live Paystack secret key (sk_live_... or sk_test_...)
       - key: Paystack__PublicKey
-        sync: false # Enter Paystack public key (pk_test_... or pk_live_...)
+        sync: false # Required in Production: live Paystack public key (pk_live_... or pk_test_...)
       - key: Notifications__AdminEmail
-        sync: false # Optional: Admin email address for instant order alerts
+        sync: false # Admin email address for instant order & payment alerts
+      - key: Notifications__FromEmail
+        sync: false # Verified sender email (SMTP or Resend)
+      - key: Notifications__SmtpHost
+        sync: false # e.g. smtp.gmail.com
+      - key: Notifications__SmtpPort
+        value: "587"
+      - key: Notifications__SmtpUser
+        sync: false
+      - key: Notifications__SmtpPassword
+        sync: false
       - key: Notifications__ResendApiKey
-        sync: false # Optional: Resend API key for Admin order alert emails
+        sync: false # Optional alternative to SMTP for Admin order alert emails
       - key: Notifications__TermiiApiKey
-        sync: false # Optional: Termii API key for Vendor SMS/WhatsApp alerts
+        sync: false # Termii API key for Vendor SMS/WhatsApp alerts
+      - key: Notifications__TermiiSenderId
+        value: SendAI
 
   # 2. React + Vite Web Client (Free Static Site)
   - type: web

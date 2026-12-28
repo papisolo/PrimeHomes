@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
@@ -38,21 +39,69 @@ var connectionString = ResolveConnectionString(builder.Configuration);
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(connectionString));
 
-// 2. CORS Policy for React Frontend
+// 2. CORS Policy (strict configured origins in Production; permissive for LAN/Expo/Vite in Development)
 var corsPolicy = "AllowReactApp";
+var configuredOriginsRaw = builder.Configuration["Cors:AllowedOrigins"]
+    ?? Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS")
+    ?? string.Empty;
+var frontendUrl = builder.Configuration["App:FrontendUrl"]
+    ?? Environment.GetEnvironmentVariable("FRONTEND_URL");
+
+var allowedOrigins = configuredOriginsRaw
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .Concat(string.IsNullOrWhiteSpace(frontendUrl) ? Array.Empty<string>() : new[] { frontendUrl.Trim().TrimEnd('/') })
+    .Select(o => o.TrimEnd('/'))
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(corsPolicy, policy =>
     {
-        policy.SetIsOriginAllowed(origin => true)
-              .AllowAnyHeader()
-              .AllowAnyMethod()
-              .AllowCredentials();
+        if (builder.Environment.IsDevelopment())
+        {
+            policy.SetIsOriginAllowed(_ => true)
+                  .AllowAnyHeader()
+                  .AllowAnyMethod()
+                  .AllowCredentials();
+        }
+        else
+        {
+            policy.SetIsOriginAllowed(origin =>
+            {
+                if (string.IsNullOrWhiteSpace(origin)) return true; // Mobile native clients
+                var normalized = origin.TrimEnd('/');
+                if (allowedOrigins.Contains(normalized)) return true;
+                if (Uri.TryCreate(normalized, UriKind.Absolute, out var uri) &&
+                    uri.Host.EndsWith(".onrender.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                return false;
+            })
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials();
+        }
     });
 });
 
 // 3. JWT Authentication Configuration
-var jwtSecret = builder.Configuration["Jwt:Secret"] ?? "PrimeHomesSuperSecretKey2026SecureJwtAuthenticationKey999!";
+const string SampleJwtSecret = "PrimeHomesSuperSecretKey2026SecureJwtAuthenticationKey999!";
+var jwtSecret = builder.Configuration["Jwt:Secret"]
+    ?? Environment.GetEnvironmentVariable("JWT_SECRET");
+if (string.IsNullOrWhiteSpace(jwtSecret))
+{
+    jwtSecret = SampleJwtSecret;
+}
+
+if (!builder.Environment.IsDevelopment() &&
+    (string.Equals(jwtSecret, SampleJwtSecret, StringComparison.Ordinal) || jwtSecret.Length < 32))
+{
+    throw new InvalidOperationException(
+        "Production startup blocked: configure a strong 32+ character JWT secret via Jwt__Secret or JWT_SECRET.");
+}
+
 var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? "PrimeHomesAPI";
 var jwtAudience = builder.Configuration["Jwt:Audience"] ?? "PrimeHomesClient";
 
@@ -331,10 +380,25 @@ using (var scope = app.Services.CreateScope())
             });
             await db.SaveChangesAsync();
         }
-        
-        // Seed initial demo user if none exists
-        if (!await db.Users.AnyAsync(u => u.Username == "demo"))
 
+        // Backfill missing product images for any pre-existing vendors
+        var vendorsMissingImages = await db.Vendors
+            .Where(v => v.ImageUrl == null || v.ImageUrl == "")
+            .ToListAsync();
+        if (vendorsMissingImages.Count > 0)
+        {
+            foreach (var v in vendorsMissingImages)
+            {
+                v.ImageUrl = PrimeHomes.API.Models.Vendor.ResolveDefaultImageUrl(v.ProductName, v.ProductType);
+            }
+            await db.SaveChangesAsync();
+        }
+        
+        // Seed initial demo user only in Development (or when SEED_DEMO_USER=true)
+        var seedDemoUser = app.Environment.IsDevelopment() ||
+            string.Equals(Environment.GetEnvironmentVariable("SEED_DEMO_USER"), "true", StringComparison.OrdinalIgnoreCase);
+
+        if (seedDemoUser && !await db.Users.AnyAsync(u => u.Username == "demo"))
         {
             db.Users.Add(new PrimeHomes.API.Models.User
             {
@@ -355,16 +419,58 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+});
+
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
+else
+{
+    app.UseExceptionHandler(errorApp =>
+    {
+        errorApp.Run(async context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new { message = "An unexpected server error occurred." });
+        });
+    });
+}
+
+app.Use(async (context, next) =>
+{
+    context.Response.Headers.TryAdd("X-Content-Type-Options", "nosniff");
+    context.Response.Headers.TryAdd("X-Frame-Options", "DENY");
+    context.Response.Headers.TryAdd("Referrer-Policy", "strict-origin-when-cross-origin");
+    await next();
+});
 
 app.UseCors(corsPolicy);
 
 app.UseAuthentication();
 app.UseAuthorization();
+
+app.MapGet("/health", async (AppDbContext db) =>
+{
+    var dbHealthy = await db.Database.CanConnectAsync();
+    if (!dbHealthy)
+    {
+        return Results.Json(new { status = "unhealthy", app = "SendAI" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    return Results.Ok(new
+    {
+        status = "healthy",
+        app = "SendAI",
+        environment = app.Environment.EnvironmentName,
+        timestampUtc = DateTime.UtcNow
+    });
+});
 
 app.MapControllers();
 

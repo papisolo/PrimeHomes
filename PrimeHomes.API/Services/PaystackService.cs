@@ -13,6 +13,7 @@ public class PaystackService : IPaystackService
     private readonly IConfiguration _configuration;
     private readonly AppDbContext _dbContext;
     private readonly IOrderAlertService _orderAlertService;
+    private readonly IWebHostEnvironment _env;
     private readonly ILogger<PaystackService> _logger;
 
     public PaystackService(
@@ -20,12 +21,14 @@ public class PaystackService : IPaystackService
         IConfiguration configuration,
         AppDbContext dbContext,
         IOrderAlertService orderAlertService,
+        IWebHostEnvironment env,
         ILogger<PaystackService> logger)
     {
         _httpClient = httpClient;
         _configuration = configuration;
         _dbContext = dbContext;
         _orderAlertService = orderAlertService;
+        _env = env;
         _logger = logger;
 
         var baseUrl = _configuration["Paystack:BaseUrl"] ?? "https://api.paystack.co/";
@@ -79,9 +82,17 @@ public class PaystackService : IPaystackService
             Currency = "NGN"
         };
 
-        // If using placeholder/sample test key, provide dev simulation mode
+        // If using placeholder/sample test key: allow simulated checkout ONLY in Development
         if (IsSampleKey(secretKey))
         {
+            if (!_env.IsDevelopment())
+            {
+                _logger.LogError("Paystack: Live or valid test Paystack__SecretKey is missing in {Env}.", _env.EnvironmentName);
+                result.Success = false;
+                result.Message = "Payment gateway is not configured for live transactions.";
+                return result;
+            }
+
             _logger.LogInformation("Paystack: Sample key in use. Initializing simulated test transaction for Order #{OrderNumber}", order.OrderNumber);
             result.Success = true;
             result.IsSimulation = true;
@@ -107,7 +118,7 @@ public class PaystackService : IPaystackService
                 {
                     { "orderId", order.Id },
                     { "orderNumber", order.OrderNumber },
-                    { "customerName", order.User?.FullName ?? "PrimeHomes Customer" }
+                    { "customerName", order.User?.FullName ?? "SendAI Customer" }
                 }
             };
 
@@ -130,7 +141,14 @@ public class PaystackService : IPaystackService
             var errBody = await response.Content.ReadAsStringAsync();
             _logger.LogWarning("Paystack initialization failed with status {StatusCode}: {ErrorBody}", response.StatusCode, errBody);
 
-            // Fallback to simulation mode if API rejected test credentials
+            if (!_env.IsDevelopment())
+            {
+                result.Success = false;
+                result.Message = $"Paystack rejected transaction initialization (HTTP {(int)response.StatusCode}).";
+                return result;
+            }
+
+            // Development-only fallback simulation
             result.Success = true;
             result.IsSimulation = true;
             result.AccessCode = $"fallback_{reference}";
@@ -140,7 +158,14 @@ public class PaystackService : IPaystackService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Exception while communicating with Paystack API. Falling back to test simulation mode.");
+            _logger.LogError(ex, "Exception while communicating with Paystack API.");
+            if (!_env.IsDevelopment())
+            {
+                result.Success = false;
+                result.Message = "Unable to reach Paystack gateway. Please try again shortly.";
+                return result;
+            }
+
             result.Success = true;
             result.IsSimulation = true;
             result.AccessCode = $"sim_{reference}";
@@ -185,9 +210,21 @@ public class PaystackService : IPaystackService
             };
         }
 
-        // Check if this is a simulated test-key payment or live Paystack API verification
+        // Check if this is a simulated test-key payment (Development only) or live Paystack API verification
         if (IsSampleKey(secretKey))
         {
+            if (!_env.IsDevelopment())
+            {
+                return new PaymentVerifyResult
+                {
+                    Success = false,
+                    Message = "Live Paystack verification key is not configured.",
+                    Reference = reference,
+                    Status = "configuration_error",
+                    Order = order
+                };
+            }
+
             // Verify and mark paid (funds held in escrow until Delivery PIN confirmation)
             order.PaymentStatus = "Paid";
             order.EscrowStatus = "Held";
@@ -226,6 +263,22 @@ public class PaystackService : IPaystackService
                 {
                     if (content.Data.Status == "success")
                     {
+                        var expectedKobo = (long)Math.Round(order.TotalAmount * 100);
+                        if (content.Data.AmountKobo < expectedKobo)
+                        {
+                            _logger.LogWarning(
+                                "Paystack amount mismatch for Order #{OrderNumber}: paid {PaidKobo} kobo < expected {ExpectedKobo} kobo.",
+                                order.OrderNumber, content.Data.AmountKobo, expectedKobo);
+                            return new PaymentVerifyResult
+                            {
+                                Success = false,
+                                Message = "Verified payment amount is less than the order total.",
+                                Reference = reference,
+                                Status = "amount_mismatch",
+                                Order = order
+                            };
+                        }
+
                         order.PaymentStatus = "Paid";
                         order.EscrowStatus = "Held";
                         order.Status = "Processing";

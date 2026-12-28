@@ -150,7 +150,7 @@ export const VendorRegisterModal = ({ isOpen, onClose, onVendorRegistered }) => 
             </div>
 
             <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.5, marginBottom: 16 }}>
-              <strong>{registeredVendor.storeName}</strong> owned by <strong>{registeredVendor.vendorName}</strong> is now live on PrimeHomes. Your store location has been geocoded and indexed in the Lagos delivery network.
+              <strong>{registeredVendor.storeName}</strong> owned by <strong>{registeredVendor.vendorName}</strong> is now live on SendAI. Your store location has been geocoded and indexed in the Lagos delivery network.
             </p>
 
             <div className="registered-summary-box">

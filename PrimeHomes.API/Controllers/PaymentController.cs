@@ -18,17 +18,20 @@ public class PaymentController : ControllerBase
     private readonly IPaystackService _paystackService;
     private readonly AppDbContext _dbContext;
     private readonly IConfiguration _configuration;
+    private readonly IWebHostEnvironment _env;
     private readonly ILogger<PaymentController> _logger;
 
     public PaymentController(
         IPaystackService paystackService,
         AppDbContext dbContext,
         IConfiguration configuration,
+        IWebHostEnvironment env,
         ILogger<PaymentController> logger)
     {
         _paystackService = paystackService;
         _dbContext = dbContext;
         _configuration = configuration;
+        _env = env;
         _logger = logger;
     }
 
@@ -69,9 +72,18 @@ public class PaymentController : ControllerBase
             ? request.Email.Trim() 
             : (user?.Email ?? "customer@primehomes.com");
 
-        var callbackUrl = request?.CallbackUrl ?? "http://localhost:5173/orders";
+        var defaultOrigin = _configuration["App:FrontendUrl"]
+            ?? Environment.GetEnvironmentVariable("FRONTEND_URL")
+            ?? "http://localhost:5173";
+        var callbackUrl = !string.IsNullOrWhiteSpace(request?.CallbackUrl)
+            ? request.CallbackUrl
+            : $"{defaultOrigin.TrimEnd('/')}/orders";
 
         var result = await _paystackService.InitializePaymentAsync(order, email, callbackUrl);
+        if (!result.Success)
+        {
+            return BadRequest(result);
+        }
 
         return Ok(result);
     }
@@ -108,7 +120,15 @@ public class PaymentController : ControllerBase
 
             // Validate HMAC-SHA512 signature
             var signatureHeader = Request.Headers["x-paystack-signature"].ToString();
-            if (!string.IsNullOrWhiteSpace(signatureHeader) && !secretKey.Contains("sample"))
+            var isSampleKey = string.IsNullOrWhiteSpace(secretKey) || secretKey.Contains("sample", StringComparison.OrdinalIgnoreCase);
+
+            if (!_env.IsDevelopment() && (isSampleKey || string.IsNullOrWhiteSpace(signatureHeader)))
+            {
+                _logger.LogWarning("Paystack webhook rejected: missing signature or unconfigured live key.");
+                return Unauthorized();
+            }
+
+            if (!string.IsNullOrWhiteSpace(signatureHeader) && !isSampleKey)
             {
                 using var hmac = new HMACSHA512(Encoding.UTF8.GetBytes(secretKey));
                 var computedHash = Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();

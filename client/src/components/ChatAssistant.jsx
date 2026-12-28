@@ -22,6 +22,9 @@ export const ChatAssistant = ({ onNavigateToOrders, onOpenAuth, onOpenVendorRegi
   const [hoveredProduct, setHoveredProduct] = useState(null);
   const [loading, setLoading] = useState(false);
   const [activePaystackModal, setActivePaystackModal] = useState(null);
+  const [directVendorOrder, setDirectVendorOrder] = useState(null);
+  const [placingVendorOrder, setPlacingVendorOrder] = useState(false);
+  const [vendorOrderError, setVendorOrderError] = useState('');
   const [selectedImage, setSelectedImage] = useState(null);
   const [visualMode, setVisualMode] = useState('auto'); // 'auto' | 'interior_furniture' | 'gadget_repair'
   const [aiProviderInfo, setAiProviderInfo] = useState({ provider: 'Gemini', model: 'gemini-3.5-flash-lite' });
@@ -100,7 +103,7 @@ export const ChatAssistant = ({ onNavigateToOrders, onOpenAuth, onOpenVendorRegi
       setMessages([
         {
           role: 'assistant',
-          content: `Hello ${user?.fullName ? user.fullName.split(' ')[0] : 'there'}! I am your **PrimeHomes AI Smart Concierge**. 
+          content: `Hello ${user?.fullName ? user.fullName.split(' ')[0] : 'there'}! I am your **SendAI Smart Concierge**. 
 
 You can:
 1. **Provide an item** you want to order — I'll explore the web for options, similar items, and show their **exact store locations on an interactive map**.
@@ -339,6 +342,63 @@ What can I assist you with today?`,
     ]);
   };
 
+  const handleOpenVendorOrderModal = (vendor) => {
+    if (!isAuthenticated) {
+      if (onOpenAuth) onOpenAuth();
+      return;
+    }
+    setVendorOrderError('');
+    setDirectVendorOrder({
+      vendor,
+      quantity: 1,
+      deliveryAddress: deliveryAddress.trim() || 'Plot 14 Admiralty Way, Lekki Phase 1, Lagos',
+      notes: notes.trim() || '',
+    });
+  };
+
+  const handleConfirmDirectVendorOrder = async (e) => {
+    e.preventDefault();
+    if (!directVendorOrder || placingVendorOrder) return;
+    const { vendor, quantity, deliveryAddress: destAddr, notes: orderNote } = directVendorOrder;
+    setPlacingVendorOrder(true);
+    setVendorOrderError('');
+
+    try {
+      const createdOrder = await api.createOrder({
+        deliveryAddress: destAddr.trim() || 'Plot 14 Admiralty Way, Lekki Phase 1, Lagos',
+        pickupAddress: vendor.address || '',
+        contactPhone: '',
+        notes: orderNote.trim() || `Direct vendor order from ${vendor.storeName}`,
+        items: [
+          {
+            vendorId: vendor.id,
+            itemName: vendor.productName,
+            unitPrice: Number(vendor.price || 100),
+            quantity,
+          },
+        ],
+      });
+
+      setDirectVendorOrder(null);
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: `Direct order **#${createdOrder.orderNumber}** placed with **${vendor.storeName}**! Your vendor has been notified and checkout is ready.`,
+          placedOrder: createdOrder,
+          actionType: 'order_placed',
+          createdAt: new Date().toISOString()
+        }
+      ]);
+
+      handlePayWithPaystack(createdOrder);
+    } catch (err) {
+      setVendorOrderError(err.message || 'Could not place order.');
+    } finally {
+      setPlacingVendorOrder(false);
+    }
+  };
+
   const handlePayWithPaystack = (order) => {
     startPaystackPayment({
       order,
@@ -390,7 +450,7 @@ What can I assist you with today?`,
           <div className="banner-robot-image-container">
             <img 
               src="/robot-concierge.jpg" 
-              alt="PrimeHomes Autonomous Robotic Concierge" 
+              alt="SendAI Autonomous Robotic Concierge" 
               className="banner-robot-img"
             />
             <div className="robot-badge-overlay">
@@ -440,7 +500,7 @@ What can I assist you with today?`,
             </div>
             <div>
               <div style={{ fontWeight: 700, fontSize: '1rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span>PrimeHomes AI Concierge</span>
+                <span>SendAI Concierge</span>
                 <span className="ai-badge">{(aiProviderInfo.provider || 'GEMINI').toUpperCase()}</span>
               </div>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
@@ -869,10 +929,7 @@ What can I assist you with today?`,
                             <button
                               type="button"
                               className="btn-order-vendor"
-                              onClick={() => {
-                                const dest = deliveryAddress ? ` to ${deliveryAddress}` : '';
-                                handleSendMessage(`I want to order ${vendor.productName} from ${vendor.storeName}, ${vendor.address}${dest}`);
-                              }}
+                              onClick={() => handleOpenVendorOrderModal(vendor)}
                               title={`Order ${vendor.productName} directly from ${vendor.storeName}`}
                             >
                               <ShoppingCart size={13} />
@@ -960,7 +1017,7 @@ What can I assist you with today?`,
               type="button"
               className="quick-pill vendor-pill"
               onClick={onOpenVendorRegister}
-              title="Register your store & products on PrimeHomes"
+              title="Register your store & products on SendAI"
             >
               <Store size={13} style={{ marginRight: 4 }} />
               <span>+ Become a Vendor</span>
@@ -1147,6 +1204,142 @@ What can I assist you with today?`,
           </form>
         </div>
       </div>
+
+      {/* Direct Vendor Order Modal (No AI Re-Prompt) */}
+      {directVendorOrder && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.7)',
+            backdropFilter: 'blur(6px)',
+            zIndex: 1100,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <form
+            onSubmit={handleConfirmDirectVendorOrder}
+            className="glass-panel"
+            style={{ width: '100%', maxWidth: 460, padding: 24, borderRadius: 16, border: '1px solid var(--border-accent)' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: '1.05rem' }}>
+                <Store size={18} color="var(--accent-emerald)" />
+                <span>Direct Vendor Order</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => !placingVendorOrder && setDirectVendorOrder(null)}
+                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: 12, borderRadius: 10, background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-subtle)', marginBottom: 14 }}>
+              {directVendorOrder.vendor.imageUrl && (
+                <img
+                  src={directVendorOrder.vendor.imageUrl}
+                  alt={directVendorOrder.vendor.productName}
+                  style={{ width: 72, height: 72, borderRadius: 10, objectFit: 'cover', border: '1px solid var(--border-subtle)', flexShrink: 0 }}
+                />
+              )}
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--accent-emerald)' }}>
+                  {directVendorOrder.vendor.storeName}
+                </div>
+                <div style={{ fontSize: '0.98rem', fontWeight: 700, marginTop: 2 }}>
+                  {directVendorOrder.vendor.productName}
+                </div>
+                {directVendorOrder.vendor.productDescription && (
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-dim)', marginTop: 3 }}>
+                    {directVendorOrder.vendor.productDescription}
+                  </div>
+                )}
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 4 }}>
+                  Pickup: {directVendorOrder.vendor.address}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>Quantity</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '4px 10px' }}
+                  onClick={() => setDirectVendorOrder(d => ({ ...d, quantity: Math.max(1, d.quantity - 1) }))}
+                >
+                  -
+                </button>
+                <span style={{ fontWeight: 700, minWidth: 20, textAlign: 'center' }}>{directVendorOrder.quantity}</span>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '4px 10px' }}
+                  onClick={() => setDirectVendorOrder(d => ({ ...d, quantity: d.quantity + 1 }))}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+                Delivery Destination
+              </label>
+              <input
+                type="text"
+                className="delivery-input"
+                style={{ width: '100%' }}
+                value={directVendorOrder.deliveryAddress}
+                onChange={(e) => setDirectVendorOrder(d => ({ ...d, deliveryAddress: e.target.value }))}
+                placeholder="Enter delivery address"
+                required
+              />
+            </div>
+
+            <div style={{ marginBottom: 14 }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+                Exact Spec / Note (Optional)
+              </label>
+              <input
+                type="text"
+                className="delivery-input"
+                style={{ width: '100%' }}
+                value={directVendorOrder.notes}
+                onChange={(e) => setDirectVendorOrder(d => ({ ...d, notes: e.target.value }))}
+                placeholder="Color, size, or delivery instructions"
+              />
+            </div>
+
+            {vendorOrderError && (
+              <div style={{ color: '#f87171', fontSize: '0.8rem', marginBottom: 10 }}>{vendorOrderError}</div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.86rem' }}>Total</span>
+              <span style={{ color: 'var(--accent-emerald)', fontWeight: 800, fontSize: '1.1rem' }}>
+                ₦{(Number(directVendorOrder.vendor.price || 0) * directVendorOrder.quantity).toLocaleString()}
+              </span>
+            </div>
+
+            <button
+              type="submit"
+              className="btn-primary"
+              disabled={placingVendorOrder}
+              style={{ width: '100%', justifyContent: 'center', padding: '10px 16px', fontWeight: 700 }}
+            >
+              <CreditCard size={16} />
+              <span>{placingVendorOrder ? 'Placing Order...' : 'Place Order & Pay with Paystack'}</span>
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Paystack Checkout Modal */}
       {activePaystackModal && (

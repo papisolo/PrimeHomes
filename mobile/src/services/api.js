@@ -1,5 +1,11 @@
 import { getStoredApiBase } from '../config/apiConfig';
 
+let unauthorizedHandler = null;
+
+export const setUnauthorizedHandler = (handler) => {
+  unauthorizedHandler = handler;
+};
+
 const request = async (endpoint, options = {}, token = null) => {
   const base = await getStoredApiBase();
   const url = `${base}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
@@ -24,8 +30,16 @@ const request = async (endpoint, options = {}, token = null) => {
   }
 
   if (!response.ok) {
-    const errorMsg = (data && data.message) || (typeof data === 'string' && data) || `Request failed with ${response.status}`;
-    throw new Error(errorMsg);
+    if (response.status === 401 && token && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+    const rawMsg = (data && data.message) || (typeof data === 'string' && data) || `Request failed with ${response.status}`;
+    const errorMsg = response.status === 401
+      ? 'Your session has expired. Please sign in again.'
+      : rawMsg;
+    const error = new Error(errorMsg);
+    error.status = response.status;
+    throw error;
   }
 
   return data;
@@ -139,6 +153,7 @@ export const api = {
   initializePayment: async (orderId, token) => {
     return request(`/payment/initialize/${orderId}`, {
       method: 'POST',
+      body: JSON.stringify({}),
     }, token);
   },
 

@@ -31,7 +31,7 @@ export const Navbar = ({ activeTab, setActiveTab, onOpenAuth, onOpenVendorRegist
             <Sparkles size={22} />
           </div>
           <div>
-            <div className="brand-title">Prime<span className="gradient-text">Homes</span></div>
+            <div className="brand-title">Send<span className="gradient-text">AI</span></div>
             <div className="brand-subtitle">AI Smart Concierge</div>
           </div>
         </div>
@@ -91,7 +91,7 @@ export const Navbar = ({ activeTab, setActiveTab, onOpenAuth, onOpenVendorRegist
             <button
               className="btn-vendor-nav"
               onClick={onOpenVendorRegister}
-              title="Register as a physical store / vendor on PrimeHomes"
+              title="Register as a physical store / vendor on SendAI"
               id="nav-vendor-btn"
             >
               <Store size={15} color="var(--accent-emerald)" />
