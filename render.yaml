@@ -1,7 +1,7 @@
 services:
   # 1. ASP.NET Core .NET 10 Backend API (Docker Web Service)
   - type: web
-    name: primehomes-api
+    name: sendai-api
     runtime: docker
     plan: free # Upgrade to starter for always-on production (no 15-min spin-down)
     dockerfilePath: ./PrimeHomes.API/Dockerfile
@@ -12,7 +12,7 @@ services:
         value: Production
       - key: DATABASE_URL
         fromDatabase:
-          name: primehomes-db
+          name: sendai-db
           property: connectionString
       - key: Jwt__Secret
         generateValue: true
@@ -53,7 +53,7 @@ services:
 
   # 2. React + Vite Web Client (Free Static Site)
   - type: web
-    name: primehomes-web
+    name: sendai-web
     runtime: static
     rootDir: client
     buildCommand: npm ci && npm run build
@@ -66,12 +66,12 @@ services:
       - key: VITE_API_URL
         fromService:
           type: web
-          name: primehomes-api
+          name: sendai-api
           envVarKey: RENDER_EXTERNAL_URL
 
 databases:
   # Note: Render Free Postgres expires after 30 days; upgrade to starter+ for live data
-  - name: primehomes-db
-    databaseName: primehomes_db
-    user: primeuser
+  - name: sendai-db
+    databaseName: sendai_db
+    user: sendai_user
     plan: free
