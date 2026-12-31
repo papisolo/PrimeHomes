@@ -275,10 +275,26 @@ What can I assist you with today?`,
     }
   };
 
+  const parseStorePrice = (rawPrice) => {
+    if (typeof rawPrice === 'number' && Number.isFinite(rawPrice)) return rawPrice;
+    if (!rawPrice) return 0;
+    const numeric = parseFloat(String(rawPrice).replace(/[^0-9.]/g, ''));
+    return Number.isFinite(numeric) ? numeric : 0;
+  };
+
   const handleOrderFromStoreOption = (item) => {
-    const targetStore = item.storeLocation || item.source;
-    const dest = deliveryAddress ? ` to ${deliveryAddress}` : '';
-    handleSendMessage(`Order ${item.title} from ${item.source} at ${targetStore}${dest}`);
+    const storeName = item.source || 'Retail Store';
+    const targetStore = item.storeLocation || storeName;
+    handleOpenVendorOrderModal({
+      id: null,
+      productId: null,
+      storeName,
+      productName: item.title,
+      productDescription: item.snippet || '',
+      address: targetStore,
+      price: parseStorePrice(item.price) || 185,
+      imageUrl: item.imageUrl || null,
+    });
   };
 
   const handleConfirmExactOrder = async (pending) => {
@@ -379,10 +395,11 @@ What can I assist you with today?`,
         deliveryAddress: destAddr.trim() || 'Plot 14 Admiralty Way, Lekki Phase 1, Lagos',
         pickupAddress: vendor.address || '',
         contactPhone: '',
-        notes: orderNote.trim() || `Direct vendor order from ${vendor.storeName}`,
+        notes: orderNote.trim() || `Direct order from ${vendor.storeName}`,
         items: [
           {
-            vendorId: vendor.id,
+            productId: vendor.productId || null,
+            vendorId: vendor.id || null,
             itemName: vendor.productName,
             unitPrice: Number(vendor.price || 100),
             quantity,
@@ -395,7 +412,7 @@ What can I assist you with today?`,
         ...prev,
         {
           role: 'assistant',
-          content: `Direct order **#${createdOrder.orderNumber}** placed with **${vendor.storeName}**! Your vendor has been notified and checkout is ready.`,
+          content: `Direct order **#${createdOrder.orderNumber}** placed with **${vendor.storeName}**! Checkout is ready below.`,
           placedOrder: createdOrder,
           actionType: 'order_placed',
           createdAt: new Date().toISOString()
@@ -982,7 +999,18 @@ What can I assist you with today?`,
                         <div
                           key={prod.id}
                           className="suggestion-card"
-                          onClick={() => handleSendMessage(`I would like to order the ${prod.name}`)}
+                          onClick={() =>
+                            handleOpenVendorOrderModal({
+                              id: null,
+                              productId: prod.id,
+                              storeName: 'SendAI Catalog',
+                              productName: prod.name,
+                              productDescription: prod.description || '',
+                              address: 'SendAI Warehouse / Direct Dispatch',
+                              price: prod.price,
+                              imageUrl: prod.imageUrl,
+                            })
+                          }
                           title={`Click to order ${prod.name}`}
                         >
                           <img src={prod.imageUrl} alt={prod.name} className="suggestion-thumb" />
@@ -1235,7 +1263,13 @@ What can I assist you with today?`,
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: '1.05rem' }}>
                 <Store size={18} color="var(--accent-emerald)" />
-                <span>Direct Vendor Order</span>
+                <span>
+                  {directVendorOrder.vendor.id
+                    ? 'Direct Vendor Order'
+                    : directVendorOrder.vendor.productId
+                      ? 'Direct Catalog Order'
+                      : 'Direct Store Order'}
+                </span>
               </div>
               <button
                 type="button"

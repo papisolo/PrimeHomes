@@ -91,9 +91,12 @@ public class OrdersController : ControllerBase
                 ? activeVendors.FirstOrDefault(v => v.Id == item.VendorId.Value)
                 : (product == null
                     ? activeVendors.FirstOrDefault(v =>
-                        string.Equals(v.ProductName, item.ItemName, StringComparison.OrdinalIgnoreCase) ||
-                        v.ProductName.Contains(item.ItemName, StringComparison.OrdinalIgnoreCase) ||
-                        item.ItemName.Contains(v.ProductName, StringComparison.OrdinalIgnoreCase))
+                        (string.IsNullOrWhiteSpace(request.PickupAddress) ||
+                         request.PickupAddress.Contains(v.StoreName, StringComparison.OrdinalIgnoreCase) ||
+                         v.Address.Contains(request.PickupAddress, StringComparison.OrdinalIgnoreCase)) &&
+                        (string.Equals(v.ProductName, item.ItemName, StringComparison.OrdinalIgnoreCase) ||
+                         v.ProductName.Contains(item.ItemName, StringComparison.OrdinalIgnoreCase) ||
+                         item.ItemName.Contains(v.ProductName, StringComparison.OrdinalIgnoreCase)))
                     : null);
 
             primaryMatchedVendor ??= vendor;
