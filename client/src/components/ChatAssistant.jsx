@@ -13,6 +13,17 @@ import { PaystackCheckoutModal } from './PaystackCheckoutModal';
 
 export const ChatAssistant = ({ onNavigateToOrders, onOpenAuth, onOpenVendorRegister, initialPrompt = '' }) => {
   const { user, isAuthenticated } = useAuth();
+
+  const renderFormattedContent = (text) => {
+    if (!text) return null;
+    const parts = String(text).split(/(\*\*[^*]+\*\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return <strong key={idx}>{part.slice(2, -2)}</strong>;
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+  };
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState(initialPrompt);
   const [deliveryAddress, setDeliveryAddress] = useState('');
@@ -547,7 +558,7 @@ What can I assist you with today?`,
                     <img src={msg.image} alt="Visual query" style={{ width: '100%', height: 'auto', display: 'block' }} />
                   </div>
                 )}
-                <div style={{ whiteSpace: 'pre-line' }}>{msg.content}</div>
+                <div style={{ whiteSpace: 'pre-line' }}>{renderFormattedContent(msg.content)}</div>
 
                 {/* Visual Search Result Card */}
                 {msg.visualSearchResult && (
@@ -1047,7 +1058,7 @@ What can I assist you with today?`,
           }}>
             {/* Delivery address & Store address expandable bar */}
             {showDeliveryOptions && (
-              <div className="delivery-options-bar" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, padding: '10px 14px' }}>
+              <div className="delivery-options-bar">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <MapPin size={14} color="#38bdf8" />
                   <input
@@ -1143,9 +1154,8 @@ What can I assist you with today?`,
             <div className="chat-input-row">
               <button
                 type="button"
-                className="btn-secondary"
+                className="btn-secondary chat-tool-btn"
                 onClick={() => setShowDeliveryOptions(!showDeliveryOptions)}
-                style={{ padding: '10px 14px', borderRadius: '9999px', fontSize: '0.8rem' }}
                 title="Specify custom delivery address or order-from address"
               >
                 <SlidersHorizontal size={14} />
@@ -1155,14 +1165,11 @@ What can I assist you with today?`,
               {/* Photo Upload Button */}
               <button
                 type="button"
-                className={`btn-secondary ${selectedImage ? 'active' : ''}`}
+                className={`btn-secondary chat-tool-btn ${selectedImage ? 'active' : ''}`}
                 onClick={() => fileInputRef.current?.click()}
-                style={{ 
-                  padding: '10px 14px', 
-                  borderRadius: '9999px', 
-                  fontSize: '0.8rem', 
-                  display: 'flex', 
-                  alignItems: 'center', 
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
                   gap: 6,
                   borderColor: selectedImage ? 'var(--accent-emerald)' : undefined,
                   background: selectedImage ? 'rgba(16, 185, 129, 0.15)' : undefined

@@ -95,7 +95,7 @@ export const Navbar = ({ activeTab, setActiveTab, onOpenAuth, onOpenVendorRegist
               id="nav-vendor-btn"
             >
               <Store size={15} color="var(--accent-emerald)" />
-              <span>Become a Vendor</span>
+              <span className="hide-mobile">Become a Vendor</span>
             </button>
           )}
 
@@ -115,7 +115,7 @@ export const Navbar = ({ activeTab, setActiveTab, onOpenAuth, onOpenVendorRegist
                 <div className="user-avatar">
                   {user?.fullName?.charAt(0) || user?.username?.charAt(0) || 'U'}
                 </div>
-                <span className="user-name">{user?.fullName || user?.username}</span>
+                <span className="user-name hide-mobile">{user?.fullName || user?.username}</span>
               </div>
               <button
                 className="btn-secondary"
@@ -124,7 +124,7 @@ export const Navbar = ({ activeTab, setActiveTab, onOpenAuth, onOpenVendorRegist
                 id="logout-btn"
               >
                 <LogOut size={16} />
-                <span>Logout</span>
+                <span className="hide-mobile">Logout</span>
               </button>
             </>
           ) : (
